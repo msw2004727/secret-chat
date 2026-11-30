@@ -60,33 +60,49 @@ offline = false;
 
 // chunkMissing
 const app = fs.readFileSync(new URL("../app.js", import.meta.url), "utf8");
-const fnSrc = app.slice(app.indexOf("function chunkMissing() {"), app.indexOf("function maybeReload() {"));
-function runChunk(online, store = new Map(), now = 1e6) {
+const fnSrc = app.slice(app.indexOf("let chunkChecking = null;"), app.indexOf("function maybeReload() {"));
+const wt = app.slice(app.indexOf("function withTimeout(p, ms) {"), app.indexOf("/* 砍掉 Firebase 自己的本機資料庫。"));
+async function runChunk({ online = true, live = "v2", store = new Map(), now = 1e6, fetchFails = false } = {}) {
   const S = { needsReload: false };
-  let reloads = 0;
+  let reloads = 0, fetches = 0;
   const c = vm.createContext({
     S, maybeReload: () => { reloads++; },
     navigator: { onLine: online },
     sessionStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
-    Date: { now: () => now }, Number, String,
+    fetch: async (url, opt) => {
+      fetches++;
+      assert.equal(opt.cache, "no-store");
+      if (fetchFails) throw new Error("offline");
+      return { ok: true, text: async () => `<html><meta name="sc-shell" content="${live}"></html>` };
+    },
+    APP_VERSION: "v1", Date: { now: () => now }, Number, String, Promise, Error, setTimeout,
   });
-  vm.runInContext(fnSrc + "\n__f = chunkMissing;", c);
-  c.__f();
-  return { S, reloads, store };
+  vm.runInContext(wt + fnSrc + "\n__f = chunkMissing;", c);
+  const got = await c.__f();
+  return { S, reloads, fetches, got };
 }
 {
-  const r = runChunk(false);
+  const r = await runChunk({ online: false });
   assert.equal(r.S.needsReload, false, "離線造成的載入失敗不算新版");
+  assert.equal(r.fetches, 0);
+}
+{
+  const r = await runChunk({ live: "v1" });
+  assert.equal(r.S.needsReload, false, "站上還是同一版（片段是別的原因載不到）：不可以重整");
   assert.equal(r.reloads, 0);
 }
 {
+  const r = await runChunk({ fetchFails: true });
+  assert.equal(r.reloads, 0, "確認不了版本就不動");
+}
+{
   const store = new Map();
-  const r = runChunk(true, store, 1e6);
+  const r = await runChunk({ live: "v2", store, now: 1e6 });
   assert.equal(r.S.needsReload, true);
-  assert.equal(r.reloads, 1, "走既有的 maybeReload");
-  const again = runChunk(true, store, 1e6 + 30000);
+  assert.equal(r.reloads, 1, "站上是新版：走既有的 maybeReload");
+  const again = await runChunk({ live: "v2", store, now: 1e6 + 30000 });
   assert.equal(again.reloads, 0, "一分鐘內不再自動重整（保險絲）");
-  const later = runChunk(true, store, 1e6 + 61000);
+  const later = await runChunk({ live: "v2", store, now: 1e6 + 61000 });
   assert.equal(later.reloads, 1);
 }
 // 三個動態載入的地方都接上

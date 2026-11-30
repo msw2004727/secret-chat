@@ -12031,21 +12031,36 @@ function paintUpdateBanner() {
   bar.hidden = !(S.needsReload && inApp);
 }
 
-/* v62.40：動態載入的程式片段（rain、petmenu、room-pets、assets）載不到，通常是這個分頁開了好幾天、
-   期間站上部署了新版，舊雜湊檔名的片段已經不在主機上（404）。這時候就當成「有新版」，
-   走既有的 needsReload／maybeReload：不在聊天室就重整，在聊天室就顯示更新提示。
-   ⚠️ 離線造成的失敗不算（navigator.onLine 為 false），不要因為沒網路就一直提示更新。 */
+/* v62.40：動態載入的程式片段（rain、petmenu、room-pets、assets）載不到，常見原因是這個分頁開了好幾天、
+   期間站上部署了新版，舊雜湊檔名的片段已經不在主機上（404）。
+   ⚠️ 載入失敗不一定是換版（離線、模組本身出錯都會），所以先用 no-store 抓一次 index.html，
+      確定站上的外殼版號（sc-shell）跟這個分頁的 APP_VERSION 不同，才當成「有新版」，
+      走既有的 needsReload／maybeReload：不在聊天室就重整，在聊天室就顯示更新提示。
+   ⚠️ 離線（navigator.onLine 為 false）直接不算。 */
+let chunkChecking = null;
 function chunkMissing() {
-  try { if (typeof navigator !== "undefined" && navigator.onLine === false) return; } catch (_) {}
-  /* 保險絲：片段若是真的壞了（不是換版），重整後還是載不到 —— 一分鐘內只自動重整一次，
-     不會在偽裝首頁上無限重整。記在 sessionStorage（分頁關掉就消失），只存一個時間。 */
-  try {
-    const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || 0);
-    if (Date.now() - last < 60000) return;
-    sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
-  } catch (_) {}
-  S.needsReload = true;
-  maybeReload();
+  try { if (typeof navigator !== "undefined" && navigator.onLine === false) return Promise.resolve(false); } catch (_) {}
+  if (chunkChecking) return chunkChecking;
+  chunkChecking = (async () => {
+    let live = "";
+    try {
+      const res = await withTimeout(fetch("./index.html", { cache: "no-store" }), 8000);
+      const html = res && res.ok ? await res.text() : "";
+      const m = html.match(/<meta name="sc-shell" content="([^"]+)">/);
+      live = m ? m[1] : "";
+    } catch (_) { return false; }
+    if (!live || live === APP_VERSION) return false;      // 站上還是同一版：不是換版造成的
+    /* 保險絲：一分鐘內只自動重整一次（記在 sessionStorage，分頁關掉就消失，只存一個時間）。 */
+    try {
+      const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || 0);
+      if (Date.now() - last < 60000) return false;
+      sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+    } catch (_) {}
+    S.needsReload = true;
+    maybeReload();
+    return true;
+  })().finally(() => { chunkChecking = null; });
+  return chunkChecking;
 }
 const CHUNK_RELOAD_KEY = "sc-chunk-reload";
 
