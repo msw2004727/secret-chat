@@ -32,7 +32,7 @@ const CFG = window.CONFIG;
      ‧ sw.js 的 VERSION（"sc-" + 版號）
    儀表板上方會把三者印出來比對 —— 只要對不起來，就代表這台裝置
    還跑著舊的那一份，不是程式有問題。 */
-const APP_VERSION = "v62.34";
+const APP_VERSION = "v62.35";
 /* 網址一進來就被收進 __sq。模擬器參數要在那之前抄下來，而且只在本機生效。 */
 const LOCAL_PREVIEW = (() => {
   try {
@@ -5467,6 +5467,25 @@ function livePeers(map, myId, now) {
 
 /* ────────────────────────── 6. 聊天室 ────────────────────────── */
 
+/* v62.29：重新連上線時，把在線節點的「斷線自動刪除」重新登記一次。
+   RTDB 的 onDisconnect 只會執行一次：手機網路斷一下，伺服器就把 p/<裝置> 刪掉，
+   之後不會再自動登記。少了這一步，要等 45 秒心跳才重建節點（這段空窗期推播會推到
+   你正在看的手機），之後再斷線節點也不會被收掉（殘留）。
+   ⚠️ 順序：先登記 onDisconnect，成功後才寫節點，不可以反過來
+      （先寫的話，登記前若又斷線，節點就沒人收）。
+   ⚠️ 隱身時兩樣都不做；切到背景時不寫節點（跟心跳一樣）；輪次對不上就不做。 */
+function presenceReconnect({ meRef, meRec, live, onDisconnect, set }) {
+  return () => {
+    if (!live() || S.stealth) return Promise.resolve(false);
+    let od;
+    try { od = onDisconnect(meRef).remove(); } catch (_) { return Promise.resolve(false); }
+    return Promise.resolve(od).then(() => {
+      if (!live() || S.stealth || document.hidden) return false;
+      return Promise.resolve(set(meRef, meRec())).then(() => true);
+    }).catch(() => false);
+  };
+}
+
 async function enterChat() {
   S.gen++;                     // 新的一輪：舊訂閱若還沒解除也不會再作用
   resetList();                 // 從乾淨狀態開始，並讓上一輪飛行中的工作全部作廢
@@ -5577,6 +5596,10 @@ async function enterChat() {
         明明你正盯著螢幕看。
      ⚠️ 只在畫面看得見的時候心跳。切到背景會走 panicExit／cover，
         那時候本來就該被當成「不在房裡」。 */
+  const presenceOnline = presenceReconnect({
+    meRef, meRec, live: () => myGen === S.gen, onDisconnect, set,
+  });
+
   const beat = setInterval(() => {
     if (myGen !== S.gen) { clearInterval(beat); return; }
     if (document.hidden) return;
@@ -6213,12 +6236,17 @@ async function enterChat() {
   S.send = sendPayload;
 
   /* --- 6.5b 連線狀態：斷線時明講，不要讓人誤以為訊息送出去了 --- */
+  let wasOnline = null;
   S.subs.push(onValue(ref(db, ".info/connected"), (snap) => {
     if (myGen !== S.gen) return;
     const online = snap.val() === true;
     const bar = $("offlineBar");
     if (bar) bar.hidden = online;
     if (online && S.failed.size) { S.failed.clear(); paintSendState(); }
+    /* v62.29：斷線後重新連上 → 重新登記在線節點的斷線自動刪除（見 presenceReconnect）。
+       進房那一次已經在 6.1 做過，所以只在「斷過再連上」時補做。 */
+    if (online && wasOnline === false) presenceOnline();
+    wasOnline = online;
   }));
 
   /* --- 6.6 一鍵清除雙方紀錄 --- */
