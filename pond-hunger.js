@@ -9,6 +9,8 @@ export const DEAD_MS = 6 * 3600 * 1000;
 export const RATE = 100 / HUNGER_MS;
 export const FEED = 10;
 export const FULL_AT = 80;
+/* v62.33：飢餓度畫面每秒更新一次（以前每一幀）。 */
+export const HUNGER_PAINT_MS = 1000;
 export const MID_AT = 20;
 export const FISH_KEYS = ["b", "p"];
 
@@ -201,17 +203,19 @@ export function mountPondHunger(root, onAlive) {
       }
     }
 
+    /* v62.33：改成每秒更新一次，不再每一幀（60／120Hz）重畫。飽足度一秒只降一點點，
+       死亡與復活判斷本來就是每秒一次（fix），畫面每秒跟上就夠了。資料一變（onValue）仍立刻重畫。 */
     function paintFrame() {
       if (disposed) return;
       const now = serverNow();
       paintNow(raw, now);
-      if (now - lastFix > 1000) { lastFix = now; fix(now); }
+      if (now - lastFix >= 990) { lastFix = now; fix(now); }
       if (raf || disposed) return;
       if (typeof document !== "undefined" && document.hidden) return;
-      raf = requestAnimationFrame(() => { raf = 0; paintFrame(); });
+      raf = setTimeout(() => { raf = 0; paintFrame(); }, HUNGER_PAINT_MS);
     }
 
-    const stopFrame = () => { if (raf) cancelAnimationFrame(raf); raf = 0; };
+    const stopFrame = () => { if (raf) clearTimeout(raf); raf = 0; };
     const onVis = () => { if (!disposed && !document.hidden) paintFrame(); };
     document.addEventListener("visibilitychange", onVis);
     const offVis = () => document.removeEventListener("visibilitychange", onVis);
