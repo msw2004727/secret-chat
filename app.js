@@ -5512,7 +5512,9 @@ async function enterChat() {
   /* 第二道密碼（v54）。⚠️ 刻意**不 await** —— 讓聊天室照常連線與載入，
      視窗蓋在上面等使用者輸入。await 的話會多一個「白畫面幾百毫秒」的空窗，
      而那個空窗剛好會露出底下的訊息。 */
+  const g2Gen = S.gen;
   Gate2.load(`rooms/${S.roomId}`).then((need) => {
+    if (g2Gen !== S.gen) return;                 // v62.36：已經不是這一輪（換房、離房）就不開
     if (need && !Gate2.passed && $("chat").hidden === false) Gate2.open();
   });
   /* 植物（v55）。⚠️ 同樣**不 await** —— 它是裝飾，慢一點出現無所謂，
@@ -7343,25 +7345,43 @@ function bindPlant() {
  * ⚠️ 解鎖只在這一輪有效 —— 退回偽裝首頁（含切 App、閒置退出）就重新上鎖，
  *    跟歷史訊息鎖同一條規矩。不這樣的話它連嚇阻都做不到。
  */
+const GATE2_TRIES = 3;
+const GATE2_STEP_MS = 4000;
+const GATE2_BACKOFF_MS = 700;
+
 const Gate2 = {
   need: false,      // 這間房有沒有開
   fp: "",           // 雲端存的指紋
   passed: false,    // 這一輪過了沒
 
-  reset() { this.need = false; this.fp = ""; this.passed = false; this.close(); },
+  tok: 0,           // 第幾次 load（v62.36）：舊的讀取結果回來時，用它判斷還算不算數
 
-  /* 進房時問一次。讀不到就當成沒開 —— 這是輔助功能，不可以因為它讀不到就讓人進不了房。 */
+  reset() { this.tok++; this.need = false; this.fp = ""; this.passed = false; this.close(); },
+
+  /* 進房時問一次。讀不到就當成沒開 —— 這是輔助功能，不可以因為它讀不到就讓人進不了房。
+     ⚠️ v62.36：
+       ‧ 只認「最後一次 load」的結果。快速換房時 A 房比較慢的讀取晚回來，
+         以前會把 A 的 need 與 fp 蓋到 B 房，B 房的人被一個怎麼輸都不對的視窗擋住。
+       ‧ 讀不到時有限次重試（共 GATE2_TRIES 次，每次最多 GATE2_STEP_MS）；
+         最後仍讀不到，照舊當成沒開（既定設計：不可以因為讀不到就讓人進不了房）。 */
   async load(base) {
+    const tok = ++this.tok;
     this.need = false; this.fp = ""; this.passed = false;
-    try {
-      const { db, ref, get } = await connect();
-      const snap = await get(ref(db, `${base}/gate2`));
-      const v = snap.val();
-      if (v && v.on === true && typeof v.fp === "string" && v.fp.length === 32) {
-        this.need = true; this.fp = v.fp;
-      }
-    } catch (_) { /* 讀不到就當沒開 */ }
-    return this.need;
+    for (let i = 0; i < GATE2_TRIES; i++) {
+      if (i) await new Promise((r) => setTimeout(r, GATE2_BACKOFF_MS * i));
+      if (tok !== this.tok) return false;
+      try {
+        const { db, ref, get } = await withTimeout(connect(), GATE2_STEP_MS);
+        const snap = await withTimeout(get(ref(db, `${base}/gate2`)), GATE2_STEP_MS);
+        if (tok !== this.tok) return false;        // 已經換房或離房：這個結果不算數
+        const v = snap.val();
+        if (v && v.on === true && typeof v.fp === "string" && v.fp.length === 32) {
+          this.need = true; this.fp = v.fp;
+        }
+        return this.need;
+      } catch (_) { /* 這次讀不到，重試；全部失敗就當沒開 */ }
+    }
+    return tok === this.tok ? this.need : false;
   },
 
   open() {
