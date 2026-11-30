@@ -254,6 +254,11 @@ export function mountPondShark(scroller, hooks) {
   let raf = 0, running = false, last = 0, drawAcc = 0;
   const still = reducedMotion();
 
+  /* v62.32：畫布像素對 CSS 尺寸用「實際比例」縮放（cv.width / w），不再假設剛好等於 dpr。
+     round(w*1.5) 常常不是整數倍（例：寬 375 → 563/375），整張畫布會被重新取樣一次，
+     字元邊緣糊掉、游動時閃爍；清背景也改用裝置像素填滿，最右欄、最下列才不會留半個像素的殘影。
+     尺寸沒變就不重設 cv.width（重設等於清空畫布，會閃一下透明）。 */
+  let sx = 1, sy = 1, mw = 0, mh = 0, mdpr = 0;
   function measure() {
     const cs = getComputedStyle(scroller);
     const padL = parseFloat(cs.paddingLeft) || 0;
@@ -267,18 +272,22 @@ export function mountPondShark(scroller, hooks) {
     host.style.marginRight = (-padR) + "px";
     host.style.width = w + "px";
     const dpr = Math.min(1.5, window.devicePixelRatio || 1);
-    cv.width = Math.max(1, Math.round(w * dpr));
-    cv.height = Math.max(1, Math.round(h * dpr));
     cv.style.left = "0";
     cv.style.top = (-padT) + "px";
     cv.style.width = "100%";
     cv.style.height = h + "px";
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (w === mw && h === mh && dpr === mdpr && buf) return false;
+    mw = w; mh = h; mdpr = dpr;
+    cv.width = Math.max(1, Math.round(w * dpr));
+    cv.height = Math.max(1, Math.round(h * dpr));
+    sx = cv.width / w; sy = cv.height / h;
+    ctx.setTransform(sx, 0, 0, sy, 0, 0);
     pond.resize(w, h);
     cols = Math.ceil(w / CW);
     rows = Math.ceil(h / CH);
     buf = new Float32Array(cols * rows);
     own = new Int8Array(cols * rows);
+    return true;
   }
 
   function put(x, y, v, id) {
@@ -323,7 +332,9 @@ export function mountPondShark(scroller, hooks) {
     buf.fill(0);
     pond.fish.forEach((f, i) => { if (!pond.alive || pond.alive[i] !== false) raster(f, i); });
     ctx.fillStyle = T.bg;
-    ctx.fillRect(0, 0, pond.w, pond.h);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillRect(0, 0, cv.width, cv.height);   // 用裝置像素整張填滿，邊緣不留殘影
+    ctx.setTransform(sx, 0, 0, sy, 0, 0);
     ctx.font = (CH + 1) + "px ui-monospace, Menlo, Consolas, monospace";
     ctx.textBaseline = "top";
     for (let id = 0; id < pond.fish.length; id++) {
@@ -364,8 +375,11 @@ export function mountPondShark(scroller, hooks) {
   }
 
   function start() {
-    measure();
+    const changed = measure();
     if (still) { draw(); return; }
+    /* v62.32：量完立刻畫一次。以前要等節流累積到 0.08 秒，已經在跑時重新 start 甚至完全不畫，
+       切回前景或重新進聊天室時畫布會透明閃一下。 */
+    if (changed || !running) draw();
     if (running) return;
     running = true;
     last = 0;
