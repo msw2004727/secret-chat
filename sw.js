@@ -9,7 +9,7 @@
  *     攔了會讓即時訂閱出問題，而且沒有任何好處。
  * ============================================================ */
 
-const VERSION = "sc-v62.39";
+const VERSION = "sc-v62.40";
 // The build fills this with content-addressed assets only. HTML/config aliases,
 // callbacks and application requests keep the network-first path below.
 const IMMUTABLE = new Set([]);
@@ -26,6 +26,17 @@ const SHELL = [
   "./icon-192.png",
   "./icon-512.png",
 ];
+
+/* v62.40：網路優先那條路只把「導覽請求」和「外殼清單上的檔案」寫進快取。
+   以前所有同源成功的 GET 都會寫，帶不同查詢字串的網址各存一份，同一版內筆數沒有上限，
+   也在裝置上多留造訪痕跡。⚠️ 上面 IMMUTABLE 與 SHELL 那兩行是建置腳本字串替換的錨點，字面不可以改。 */
+const SHELL_PATHS = (() => {
+  try {
+    const loc = self.location || {};
+    const base = loc.href || (loc.origin ? loc.origin + "/" : "https://invalid.local/");
+    return new Set(SHELL.map((p) => new URL(p, base).pathname));
+  } catch (_) { return new Set(); }
+})();
 
 self.addEventListener("install", (e) => {
   e.waitUntil(
@@ -77,7 +88,7 @@ self.addEventListener("fetch", (e) => {
     fetch(req)
       .then((res) => {
         // 只快取成功的同源回應，順手更新墊底用的副本
-        if (res && res.status === 200 && res.type === "basic") {
+        if (res && res.status === 200 && res.type === "basic" && (req.mode === "navigate" || SHELL_PATHS.has(url.pathname))) {
           const copy = res.clone();
           caches.open(VERSION).then((c) => c.put(req, copy)).catch(() => {});
         }
