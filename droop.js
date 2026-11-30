@@ -326,6 +326,22 @@ function bubblePath(ctx, w, h, r) {
   ctx.quadraticCurveTo(0, 0, r.tl, 0);
   ctx.closePath();
 }
+/* v62.32：按「字形」切字，不按 UTF-16 單位。emoji（代理對、ZWJ 組合、膚色、國旗）
+   以前會被拆成兩半各畫一次，截圖上變成 □ 或拆散的符號。沒有 Intl.Segmenter 的舊瀏覽器
+   退回以碼位切（至少代理對不會被拆開）。 */
+export function textGraphemes(text) {
+  const out = [];
+  try {
+    if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+      const seg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+      for (const g of seg.segment(text)) out.push({ s: g.segment, i: g.index, j: g.index + g.segment.length });
+      return out;
+    }
+  } catch (_) {}
+  let i = 0;
+  for (const ch of text) { out.push({ s: ch, i, j: i + ch.length }); i += ch.length; }
+  return out;
+}
 function paintText(ctx, el, origin) {
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
   while (walker.nextNode()) {
@@ -340,14 +356,14 @@ function paintText(ctx, el, origin) {
     ctx.textBaseline = "middle";
     const opacity = parseFloat(cs.opacity);
     ctx.globalAlpha = Math.max(0.001, Number.isFinite(opacity) ? opacity : 1);
-    for (let i = 0; i < text.length; i++) {
-      if (text[i] === "\n") continue;
+    for (const g of textGraphemes(text)) {
+      if (g.s === "\n") continue;
       const range = document.createRange();
-      range.setStart(node, i);
-      range.setEnd(node, i + 1);
+      range.setStart(node, g.i);
+      range.setEnd(node, g.j);
       const box = range.getBoundingClientRect();
       if (box.width < 0.2 || box.height < 0.2) continue;
-      ctx.fillText(text[i], box.left - origin.left, box.top - origin.top + box.height / 2);
+      ctx.fillText(g.s, box.left - origin.left, box.top - origin.top + box.height / 2);
     }
     ctx.restore();
   }
@@ -692,12 +708,25 @@ export const Droop = {
     const br = st.bub.getBoundingClientRect();
     const x = br.left + br.width / 2 - st.w / 2 - lr.left - st.padX;
     const y = br.top + br.height / 2 - st.h / 2 - lr.top - st.padT;
+    /* v62.32：還黏在泡泡上（沒鬆開往下掉）時，泡泡本身被捲到訊息區上下緣外的那一側要裁掉，
+       不然捲到輸入列後面的變形泡泡會蓋在輸入列、貼圖面板或上方計量條上。
+       泡泡整顆都在訊息區裡的時候不裁 —— 垂到 90 度露出邊緣是刻意的。 */
+    if (!st.release && this.scroller) {
+      const sr = this.scroller.getBoundingClientRect();
+      const top = lr.top + y, H = st.h + st.padT + st.padB;
+      const out = br.bottom <= sr.top || br.top >= sr.bottom;
+      const ct = br.top < sr.top ? Math.max(0, sr.top - top) : 0;
+      const cb = br.bottom > sr.bottom ? Math.max(0, top + H - sr.bottom) : 0;
+      const clip = out ? "inset(0 0 100% 0)" : (ct || cb) ? "inset(" + ct.toFixed(1) + "px 0 " + cb.toFixed(1) + "px 0)" : "";
+      if (st.cv.style.clipPath !== clip) st.cv.style.clipPath = clip;
+    }
     const rot = spin ? " rotate(" + spin.toFixed(2) + "deg)" : "";
     st.cv.style.transform = "translate3d(" + x.toFixed(1) + "px," + (y + (dy || 0)).toFixed(1) + "px,0)" + rot;
     return { x, y };
   },
   park(st, dy, spin) {
     if (!st.cv || !st.release) return;
+    if (st.cv.style.clipPath) st.cv.style.clipPath = "";   // 鬆開往下掉：不裁，才掉得出訊息區
     const rot = spin ? " rotate(" + spin.toFixed(2) + "deg)" : "";
     st.cv.style.transform = "translate3d(" + st.release.x.toFixed(1) + "px," + (st.release.y + dy).toFixed(1) + "px,0)" + rot;
   },
