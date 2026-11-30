@@ -32,7 +32,7 @@ const CFG = window.CONFIG;
      ‧ sw.js 的 VERSION（"sc-" + 版號）
    儀表板上方會把三者印出來比對 —— 只要對不起來，就代表這台裝置
    還跑著舊的那一份，不是程式有問題。 */
-const APP_VERSION = "v62.27";
+const APP_VERSION = "v62.28";
 /* 網址一進來就被收進 __sq。模擬器參數要在那之前抄下來，而且只在本機生效。 */
 const LOCAL_PREVIEW = (() => {
   try {
@@ -8270,7 +8270,12 @@ function paintSendState(onlyKey) {
      「已送達」貼在對方收到但還沒看的、我方最新的那一則下面
    兩個標記最多同時出現一個「已讀」加一個「已送達」，
    對方全部看完時只會剩「已讀」。 */
-function renderReadMark() {
+/* v62.28：「已讀／已送達」小字會讓最後一則下面多出一行。原本貼在最底的人，
+   加完小字後離底會超過 STICK_PX，下一則新訊息就不再自動捲下來。
+   所以跟公告一樣走 keepBottom：動手前貼底，加完仍貼底；已經往上翻的人不拉回去。 */
+function renderReadMark() { keepBottom(renderReadMarkNow); }
+
+function renderReadMarkNow() {
   const list = $("msgList");
   list.querySelectorAll(".readmark").forEach((el) => el.remove());
   if (!readReceiptOn()) return;
@@ -9555,11 +9560,16 @@ function bindChatUI() {
   /* --- 貼圖面板 --- */
   $("btnStickers").addEventListener("click", async () => {
     const p = $("stickerPanel");
+    const sc = $("scroller");
+    /* v62.28：展開前先量。原本貼在最底才推回最新訊息；正在往上翻舊訊息就留在原處。 */
+    const at = follow.shouldFollow(sc);
     p.hidden = !p.hidden;
     if (!p.hidden) {
       await renderStickerGrid();
-      const sc = $("scroller");
-      sc.scrollTop = sc.scrollHeight;   // 面板展開後把最新訊息推回可視範圍
+      if (at && !p.hidden) {
+        follow.stickIf(sc, true);   // 面板展開後把最新訊息推回可視範圍
+        requestAnimationFrame(() => follow.stickIfStill(sc));
+      }
     }
   });
   // 「收合」在編輯模式下先退出編輯，再按一次才收起面板（給使用者一條明確的退路）
