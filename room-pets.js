@@ -4097,7 +4097,18 @@ export function mountRoomPets() {
         try { for (const j of jellies.slice()) resetJelly(j); } catch (_) {}
         ballSane();
       }
+      /* v62.33：房間裡什麼都沒顯示（動物全關、黃球也關、沒有進退場、沒有被咬住的泡泡）
+         就不再排下一幀，省下每一幀的重排版。房間設定一變（sc-pet-groups）、聊天室開關、
+         切回前景、尺寸改變都會 wake() 叫回來。這一幀已經把畫面收乾淨了才停。 */
+      if (petsIdle()) { rafId = 0; holdTilt(false); return; }
       rafId = requestAnimationFrame(loop);
+    }
+    function petsIdle() {
+      const still = (key) => groups[key] === false && phase[key] !== "leaving" && phase[key] !== "entering";
+      return still("cats") && phase.cats === "gone" && still("rooster") && still("quokka")
+        && kitPhase !== "leaving" && kitPhase !== "entering"
+        && !showPetBall(groupsReady, groups, ball.state) && ball.state !== "drag"
+        && !jellies.length && !soc;
     }
     function wake() {
       if (rafId || petsOn === false || !chatLive() || document.hidden) return;
@@ -4214,6 +4225,7 @@ export function mountRoomPets() {
         catPregnant: !!d.catPregnant,
         kittens: !!d.kittens,
       }, !!d.animate, now);
+      wake();                 // v62.33：迴圈可能因為什麼都沒顯示而休眠了，設定一變就叫回來
     };
     window.addEventListener("sc-pet-groups", (e) => takeGroups(e.detail || {}));
     try { if (localStorage.getItem("sc-pets") === "off") petsOn = false; } catch (_) {}

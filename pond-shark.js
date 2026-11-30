@@ -59,21 +59,37 @@ function pushTrail(f) {
     if (len > max) { f.trail.length = i + 1; break; }
   }
 }
-function pointAlong(f, dist) {
-  if (!f.trail || !f.trail.length) return { x: f.x - Math.cos(f.a) * dist, y: f.y - Math.sin(f.a) * dist };
-  let remain = dist;
-  let px = f.x, py = f.y;
+/* v62.33：沿軌跡找點原本每次都從頭線性走一遍，一次畫圖要呼叫幾百次，兩隻魚每秒上百萬次 hypot。
+   改成「魚頭位置或軌跡一變才重算一次累積距離」，之後用二分搜尋。結果跟原本逐段走的完全一樣
+   （太短的段一樣跳過，超出尾巴一樣沿最後一段外推）。 */
+function trailCum(f) {
+  const c = f._cum;
+  if (c && c.x === f.x && c.y === f.y && c.n === f.trail.length && c.t0 === f.trail[0]) return c;
+  const px = [f.x], py = [f.y], d = [0];
+  let lx = f.x, ly = f.y, acc = 0;
   for (let i = 0; i < f.trail.length; i++) {
     const nx = f.trail[i].x, ny = f.trail[i].y;
-    const seg = Math.hypot(nx - px, ny - py);
+    const seg = Math.hypot(nx - lx, ny - ly);
     if (seg < 1e-4) continue;
-    if (remain <= seg) {
-      const t = remain / seg;
-      return { x: px + (nx - px) * t, y: py + (ny - py) * t };
-    }
-    remain -= seg;
-    px = nx; py = ny;
+    acc += seg;
+    px.push(nx); py.push(ny); d.push(acc);
+    lx = nx; ly = ny;
   }
+  f._cum = { x: f.x, y: f.y, n: f.trail.length, t0: f.trail[0], px, py, d };
+  return f._cum;
+}
+function pointAlong(f, dist) {
+  if (!f.trail || !f.trail.length) return { x: f.x - Math.cos(f.a) * dist, y: f.y - Math.sin(f.a) * dist };
+  const c = trailCum(f);
+  const d = c.d, n = d.length;
+  if (n > 1 && dist <= d[n - 1]) {
+    let lo = 1, hi = n - 1;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (d[mid] >= dist) hi = mid; else lo = mid + 1; }
+    const seg = d[lo] - d[lo - 1];
+    const t = (dist - d[lo - 1]) / seg;
+    return { x: c.px[lo - 1] + (c.px[lo] - c.px[lo - 1]) * t, y: c.py[lo - 1] + (c.py[lo] - c.py[lo - 1]) * t };
+  }
+  const remain = dist - d[n - 1];
   const tail = f.trail[f.trail.length - 1];
   const prev = f.trail[Math.max(0, f.trail.length - 2)];
   let dx = prev.x - tail.x, dy = prev.y - tail.y;
