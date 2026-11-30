@@ -32,7 +32,7 @@ const CFG = window.CONFIG;
      ‧ sw.js 的 VERSION（"sc-" + 版號）
    儀表板上方會把三者印出來比對 —— 只要對不起來，就代表這台裝置
    還跑著舊的那一份，不是程式有問題。 */
-const APP_VERSION = "v62.39";
+const APP_VERSION = "v62.40";
 /* 網址一進來就被收進 __sq。模擬器參數要在那之前抄下來，而且只在本機生效。 */
 const LOCAL_PREVIEW = (() => {
   try {
@@ -434,7 +434,7 @@ const Builtin = {
           // An already-open older shell may request a chunk removed by a new
           // deployment. Keep the legacy alias as a recovery path until it exits.
           const fallback = "./assets.js";
-          return import(fallback).catch(() => null);
+          return import(fallback).catch(() => { chunkMissing(); return null; });
         })
         .then((m) => {
           this.mod = m; this.tried = true; this.pending = null;
@@ -5853,7 +5853,7 @@ async function enterChat() {
     }));
   };
   if (window.BallRain) setupRain();
-  else import("./rain.js").then(setupRain, () => {});
+  else import("./rain.js").then(setupRain, () => chunkMissing());
 
   /* --- 6.2d 置頂公告（v45）---
      一間房只有一則，整包 onValue 訂閱：資料很小，而且「新的蓋掉舊的」
@@ -12031,6 +12031,24 @@ function paintUpdateBanner() {
   bar.hidden = !(S.needsReload && inApp);
 }
 
+/* v62.40：動態載入的程式片段（rain、petmenu、room-pets、assets）載不到，通常是這個分頁開了好幾天、
+   期間站上部署了新版，舊雜湊檔名的片段已經不在主機上（404）。這時候就當成「有新版」，
+   走既有的 needsReload／maybeReload：不在聊天室就重整，在聊天室就顯示更新提示。
+   ⚠️ 離線造成的失敗不算（navigator.onLine 為 false），不要因為沒網路就一直提示更新。 */
+function chunkMissing() {
+  try { if (typeof navigator !== "undefined" && navigator.onLine === false) return; } catch (_) {}
+  /* 保險絲：片段若是真的壞了（不是換版），重整後還是載不到 —— 一分鐘內只自動重整一次，
+     不會在偽裝首頁上無限重整。記在 sessionStorage（分頁關掉就消失），只存一個時間。 */
+  try {
+    const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || 0);
+    if (Date.now() - last < 60000) return;
+    sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+  } catch (_) {}
+  S.needsReload = true;
+  maybeReload();
+}
+const CHUNK_RELOAD_KEY = "sc-chunk-reload";
+
 function maybeReload() {
   if (!S.needsReload) { paintUpdateBanner(); return; }
   if (Acl.busy || window.__sq) return;
@@ -14587,7 +14605,7 @@ function maybePreviewPets() {
 }
 maybePreviewPets();
 
-import("./petmenu.js").catch(() => {}).then(() => import("./room-pets.js")).then((mod) => {
+import("./petmenu.js").catch(() => chunkMissing()).then(() => import("./room-pets.js")).then((mod) => {
   try { mod.mountRoomPets(); }
   catch (err) { console.warn(err); }
-}).catch(() => {});
+}).catch(() => chunkMissing());
