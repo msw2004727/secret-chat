@@ -9,6 +9,9 @@ export const Q = 10000;
 export const MAX_STROKES = 240;
 export const MAX_POINTS = 180;
 export const MAX_GALLERY = 20;
+/* v62.34：同步寫入頻率上限（毫秒）。筆尖每秒最多 10 次、畫到一半的筆畫每秒最多 4 次。 */
+export const DOODLE_NIB_MS = 100;
+export const DOODLE_STROKE_MS = 250;
 export const MAX_JPEG = 140000;
 const SIZE = { s: 0.012, m: 0.022, l: 0.038 };
 const SHAPE = { circle: 1, line: 1, rect: 1 };
@@ -397,14 +400,26 @@ export function mountDoodle(doc, hooks) {
   function pointerUnit(e) {
     return clientToUnit(e.clientX, e.clientY, cv.getBoundingClientRect());
   }
+  /* v62.34：筆尖和筆畫改成「節流」，不是「防抖」。
+     以前每次 pointermove 都重設計時器，連續畫線時對方看不到筆尖移動、也看不到畫到一半的線，
+     要停筆或放開才一次出現。現在筆尖最多每 DOODLE_NIB_MS 寫一次、筆畫最多每 DOODLE_STROKE_MS 寫一次，
+     等待期間只記最新的一筆，時間到就寫最新的（最後一筆一定會送出）；放開時立刻寫最終值。
+     寫入頻率有上限，不會變成每次移動都寫資料庫。 */
+  let nibLast = 0, nibNext = null, strokeLast = 0;
+  function sendNib() {
+    if (!nibNext || !api || !me) return;
+    const v = nibNext;
+    nibNext = null;
+    nibLast = Date.now();
+    api.set(api.ref(api.db, `rooms/${room}/doodle/nib/${me}`), v).catch(() => {});
+  }
   function queueNib(p, on) {
     if (!api || !me) return;
-    clearTimeout(nibTimer);
-    nibTimer = setTimeout(() => {
-      api.set(api.ref(api.db, `rooms/${room}/doodle/nib/${me}`), {
-        x: quantize(p.x), y: quantize(p.y), on: !!on,
-      }).catch(() => {});
-    }, 40);
+    nibNext = { x: quantize(p.x), y: quantize(p.y), on: !!on };
+    if (!on) { clearTimeout(nibTimer); nibTimer = 0; sendNib(); return; }
+    if (nibTimer) return;
+    const wait = Math.max(0, DOODLE_NIB_MS - (Date.now() - nibLast));
+    nibTimer = setTimeout(() => { nibTimer = 0; sendNib(); }, wait);
   }
   function flushStroke(final) {
     if (!drawing || !api) return;
@@ -447,8 +462,9 @@ export function mountDoodle(doc, hooks) {
     drawing.last = p;
     drawing.at = now;
     paint();
-    clearTimeout(writeTimer);
-    writeTimer = setTimeout(() => flushStroke(false), 90);
+    if (writeTimer) return;
+    const wait = Math.max(0, DOODLE_STROKE_MS - (Date.now() - strokeLast));
+    writeTimer = setTimeout(() => { writeTimer = 0; strokeLast = Date.now(); flushStroke(false); }, wait);
   }
   function up() {
     queueNib(drawing ? drawing.last || { x: 0, y: 0 } : (shape ? shape.b : { x: 0, y: 0 }), false);
@@ -469,6 +485,8 @@ export function mountDoodle(doc, hooks) {
     }
     if (!drawing) return;
     clearTimeout(writeTimer);
+    writeTimer = 0;
+    strokeLast = Date.now();
     if (drawing.tool === "brush" && drawing.pts.length > 4) {
       const n = Math.min(6, Math.floor(drawing.pts.length / 3));
       for (let i = 0; i < n; i++) {
