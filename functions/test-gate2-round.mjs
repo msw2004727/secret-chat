@@ -17,9 +17,10 @@ const code = cut("function withTimeout(p, ms) {", "/* 砍掉 Firebase 自己的�
   + "\n__box.G = Gate2;";
 const FP_A = "A".repeat(32), FP_B = "B".repeat(32);
 
-function setup(get) {
+function setup(get, connectMs = 0) {
   const box = {};
-  const ctx = vm.createContext({ __box: box, setTimeout, Promise, Error, $: () => ({ hidden: true }), connect: async () => ({ db: {}, ref: (_d, p) => p, get }) });
+  const connect = () => new Promise((r) => setTimeout(() => r({ db: {}, ref: (_d, p) => p, get }), connectMs));
+  const ctx = vm.createContext({ __box: box, setTimeout, Promise, Error, $: () => ({ hidden: true }), connect });
   vm.runInContext(code, ctx);
   return box.G;
 }
@@ -33,6 +34,8 @@ const snap = (v) => ({ val: () => v });
     return Promise.resolve(snap(null));         // B 房沒開
   });
   const a = G.load("rooms/A");
+  await new Promise((r) => setTimeout(r, 5));    // 等 A 的讀取真的發出去（還在飛）
+  assert.equal(typeof releaseA, "function");
   G.reset();                                     // 離開 A
   const b = G.load("rooms/B");
   assert.equal(await b, false);
@@ -48,6 +51,8 @@ const snap = (v) => ({ val: () => v });
     ? new Promise((r) => { releaseA = () => r(snap({ on: true, fp: FP_A })); })
     : Promise.resolve(snap({ on: true, fp: FP_B }))));
   const a = G.load("rooms/A");
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(typeof releaseA, "function");
   assert.equal(await G.load("rooms/B"), true);
   releaseA(); await a;
   assert.equal(G.fp, FP_B);
@@ -75,6 +80,34 @@ const snap = (v) => ({ val: () => v });
   assert.equal(await G.load("rooms/A"), false);
   assert.equal(G.need, false);
 }
+// 6. 連線很慢（比重試總時限還久）、雲端有開 → 仍要求驗證（連線本身不設上限）
+{
+  const G = setup(() => Promise.resolve(snap({ on: true, fp: FP_A })), 400);   // 3×40ms＋間隔 ≈ 135ms，連線要 400ms
+  assert.equal(await G.load("rooms/A"), true, "連線慢不可以變成跳過第二道密碼");
+  assert.equal(G.fp, FP_A);
+}
+// 7. reset（離房、停在首頁）之後舊的讀取才回來 → need 仍是 false
+{
+  let releaseA;
+  const G = setup(() => new Promise((r) => { releaseA = () => r(snap({ on: true, fp: FP_A })); }));
+  const a = G.load("rooms/A");
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(typeof releaseA, "function");
+  G.reset();
+  releaseA();
+  assert.equal(await a, false);
+  assert.equal(G.need, false, "reset 之後舊讀取不可以把 need 寫回去");
+  assert.equal(G.fp, "");
+}
+// 8. 連線失敗：當沒開（enterChat 本來就會把人送回首頁）
+{
+  const box = {};
+  const ctx = vm.createContext({ __box: box, setTimeout, Promise, Error, $: () => ({ hidden: true }), connect: () => Promise.reject(new Error("no")) });
+  vm.runInContext(code, ctx);
+  assert.equal(await box.G.load("rooms/A"), false);
+}
+assert.doesNotMatch(cut("const GATE2_TRIES = 3;", "const Gate2Pad = makePad("), /withTimeout\(connect\(\)/, "連線不可以設上限");
+
 // 5. 進房流程：結果回來時已經不是這一輪就不開視窗
 const enter = cut("async function enterChat() {", "\nasync function ");
 assert.match(enter, /const g2Gen = S\.gen;\s*Gate2\.load\(`rooms\/\$\{S\.roomId\}`\)\.then\(\(need\) => \{\s*if \(g2Gen !== S\.gen\) return;/);

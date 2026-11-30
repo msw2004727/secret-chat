@@ -7367,11 +7367,15 @@ const Gate2 = {
   async load(base) {
     const tok = ++this.tok;
     this.need = false; this.fp = ""; this.passed = false;
+    /* ⚠️ 連線本身不設上限：第一次連線可能很慢（載 SDK、還原登入、匿名登入），
+          設上限的話網路慢的人會直接跳過這一關。連不上時 enterChat 本來就會把人送回首頁。
+          逾時與重試只套在「讀 gate2」那一步。 */
+    let db, ref, get;
+    try { ({ db, ref, get } = await connect()); } catch (_) { return tok === this.tok ? this.need : false; }
     for (let i = 0; i < GATE2_TRIES; i++) {
       if (i) await new Promise((r) => setTimeout(r, GATE2_BACKOFF_MS * i));
       if (tok !== this.tok) return false;
       try {
-        const { db, ref, get } = await withTimeout(connect(), GATE2_STEP_MS);
         const snap = await withTimeout(get(ref(db, `${base}/gate2`)), GATE2_STEP_MS);
         if (tok !== this.tok) return false;        // 已經換房或離房：這個結果不算數
         const v = snap.val();
