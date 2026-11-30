@@ -153,6 +153,13 @@ for (const hang of ["get:read/dev", "get:hm/HM", "get:push/dev", "reconcile", "o
   await r.S.saveMarks([...w[0][2].v, { a: "new2", n: 1 }]);
   assert.equal(r.hmReads, reads);
 }
+// 同一個錨點：跟平常累加一樣把次數相加，不可以用新的蓋掉舊的
+{
+  const r = await run("none", { cloudMarks: [{ a: "x", n: 1 }, { a: "last", n: 4 }], hmHangs: 1 });
+  await r.S.saveMarks([{ a: "last", n: 2 }]);
+  const w = r.writes.filter(([op, path]) => op === "set" && path.endsWith("/hm/HM"));
+  assert.equal(JSON.stringify(w[0][2].v), JSON.stringify([{ a: "x", n: 1 }, { a: "last", n: 6 }]), "同錨點要相加");
+}
 // 補讀也讀不到：這一輪不寫
 {
   const r = await run("none", { cloudMarks: [{ a: "old", n: 5 }], hmHangs: 99 });
