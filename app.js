@@ -5514,7 +5514,7 @@ async function enterChat() {
      而那個空窗剛好會露出底下的訊息。 */
   const g2Gen = S.gen;
   Gate2.load(`rooms/${S.roomId}`).then((need) => {
-    if (g2Gen !== S.gen) return;                 // v62.36：已經不是這一輪（換房、離房）就不開
+    if (g2Gen !== S.gen) return;                 // v62.38：已經不是這一輪（換房、離房）就不開
     if (need && !Gate2.passed && $("chat").hidden === false) Gate2.open();
   });
   /* 植物（v55）。⚠️ 同樣**不 await** —— 它是裝飾，慢一點出現無所謂，
@@ -7354,12 +7354,12 @@ const Gate2 = {
   fp: "",           // 雲端存的指紋
   passed: false,    // 這一輪過了沒
 
-  tok: 0,           // 第幾次 load（v62.36）：舊的讀取結果回來時，用它判斷還算不算數
+  tok: 0,           // 第幾次 load（v62.38）：舊的讀取結果回來時，用它判斷還算不算數
 
   reset() { this.tok++; this.need = false; this.fp = ""; this.passed = false; this.close(); },
 
   /* 進房時問一次。讀不到就當成沒開 —— 這是輔助功能，不可以因為它讀不到就讓人進不了房。
-     ⚠️ v62.36：
+     ⚠️ v62.38：
        ‧ 只認「最後一次 load」的結果。快速換房時 A 房比較慢的讀取晚回來，
          以前會把 A 的 need 與 fp 蓋到 B 房，B 房的人被一個怎麼輸都不對的視窗擋住。
        ‧ 讀不到時有限次重試（共 GATE2_TRIES 次，每次最多 GATE2_STEP_MS）；
