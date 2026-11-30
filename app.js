@@ -8223,6 +8223,7 @@ function showPeerText(txt, label, render) {
   txt.classList.add("swap");
 }
 
+let peerFitCache = null;
 function paintPeerState() {
   const dot = $("peerDot"), txt = $("peerText");
   if (!dot || !txt) return;
@@ -8238,7 +8239,14 @@ function paintPeerState() {
     if (S.open) variants = variants.map((text) => "有人" + text);
     let picked = variants[variants.length - 1];
     let hideDot = true;
-    if (title) {
+    /* v62.34：閒置計時器每 250ms 會叫一次這裡。以前每次都切 class、量寬度（強制重排版）；
+       現在條件沒變（同一種輸入狀態、同一個標題寬度、同一個視窗寬度）就直接沿用上次量好的結果。 */
+    const fitKey = title ? `${code}|${S.open ? 1 : 0}|${window.innerWidth}|${title.offsetWidth}` : "";
+    const cached = title && peerFitCache && peerFitCache.key === fitKey ? peerFitCache : null;
+    if (cached) {
+      picked = cached.picked; hideDot = cached.hideDot;
+      if (title.classList.contains("no-dot") !== hideDot) title.classList.toggle("no-dot", hideDot);
+    } else if (title) {
       for (const hide of [false, true]) {
         title.classList.toggle("no-dot", hide);
         const avail = txt.clientWidth;
@@ -8246,6 +8254,8 @@ function paintPeerState() {
         if (typingLabelWidth(fit, withDots) <= avail + 0.5) { picked = fit; hideDot = hide; break; }
       }
       title.classList.toggle("no-dot", hideDot);
+      /* 量完之後標題寬度可能跟著字變，存「量完的寬度」當鍵，下一次才對得上 */
+      peerFitCache = { key: `${code}|${S.open ? 1 : 0}|${window.innerWidth}|${title.offsetWidth}`, picked, hideDot };
     }
     txt.classList.add("typing");
     txt.title = variants[0];
@@ -8301,18 +8311,24 @@ function renderReadMarkNow() {
   if (!readReceiptOn()) return;
 
   // 找出「我送的、而且不比 key 新」的最後一則
+  /* v62.34：從尾端往回找第一筆（等於原本從頭找最後一筆），房間載了上千則時不用每次全掃。 */
   const mineUpTo = (key) => {
     if (!key) return null;
-    let target = null;
-    for (const m of S.msgs) {
-      if (m.s === S.clientId && m.k <= key) target = m;
+    for (let i = S.msgs.length - 1; i >= 0; i--) {
+      const m = S.msgs[i];
+      if (m.s === S.clientId && m.k <= key) return m;
     }
-    return target;
+    return null;
+  };
+
+  const rowOf = (k) => {
+    const sel = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(k) : String(k).replace(/["\\]/g, "\\$&");
+    return list.querySelector(`.row[data-k="${sel}"]`);
   };
 
   const stick = (target, text, cls) => {
     if (!target) return;
-    const row = [...list.querySelectorAll(".row")].find((r) => r.dataset.k === target.k);
+    const row = rowOf(target.k);
     if (!row) return;
     const tag = document.createElement("div");
     tag.className = "readmark" + (cls ? " " + cls : "");
