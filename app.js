@@ -32,7 +32,7 @@ const CFG = window.CONFIG;
      ‧ sw.js 的 VERSION（"sc-" + 版號）
    儀表板上方會把三者印出來比對 —— 只要對不起來，就代表這台裝置
    還跑著舊的那一份，不是程式有問題。 */
-const APP_VERSION = "v62.35";
+const APP_VERSION = "v62.36";
 /* 網址一進來就被收進 __sq。模擬器參數要在那之前抄下來，而且只在本機生效。 */
 const LOCAL_PREVIEW = (() => {
   try {
@@ -8565,12 +8565,19 @@ function burnSecondsFor(m) {
   return Math.min(burnCap(), burnBase() + extra);
 }
 
+/* 0、0.01、…、1：讓長泡泡在可視區裡露出多少都會回報，Burn.seen() 自己判斷。 */
+const BURN_THRESHOLDS = Array.from({ length: 101 }, (_, i) => i / 100);
+
 const Burn = {
   TICK_MS: 250,
   on: true,           // 這台裝置在這間房的開關（輸入列那顆鈕）
   io: null,
   vis: new Set(),     // 目前看得見、而且引信該走的泡泡
   left: new Map(),    // 泡泡節點 → 還剩幾秒
+  /* v62.31：剩餘秒數另外用「訊息鍵」記一份。renderAll() 整串重畫時泡泡節點會換新，
+     以前用節點當鍵，新節點又從滿秒數倒數 —— 燒掉一則反而讓其他則延後。 */
+  leftK: new Map(),   // 訊息鍵 → 還剩幾秒
+  swept: 0,
   timer: null,
 
   /* 私人房才有這個功能。多人房沒有「對方」這個單數概念，
@@ -8609,20 +8616,43 @@ const Burn = {
   watch(bub, m) {
     if (!this.usable() || !isBurn(m) || isMine(m)) return;
     if (typeof IntersectionObserver !== "function") return;   // 太舊的瀏覽器就不燒，不要壞掉
-    this.left.set(bub, burnSecondsFor(m));
+    const prev = this.leftK.get(m.k);
+    this.left.set(bub, prev ?? burnSecondsFor(m));
     bub.dataset.burnKey = m.k;
     this.paintOne(bub);
     if (!this.io) {
       this.io = new IntersectionObserver((es) => {
-        es.forEach((e) => (e.isIntersecting ? this.vis.add(e.target) : this.vis.delete(e.target)));
+        es.forEach((e) => (this.seen(e) ? this.vis.add(e.target) : this.vis.delete(e.target)));
         this.pump();
-      }, { root: $("scroller"), threshold: 0.9 });   // 露出九成才算「看得到」
+      }, { root: $("scroller"), threshold: BURN_THRESHOLDS });
     }
     this.io.observe(bub);
     this.pump();
   },
 
+  /* 「看得到」＝露出九成。v62.31 起，九成是以「泡泡高」和「訊息區可視高」較小的那個來算：
+     以前只用 threshold 0.9（泡泡自己面積的九成），泡泡比可視區的 1/0.9 還高時
+     （長文、或手機鍵盤開著讓訊息區變矮）永遠到不了，倒數不會開始，即焚訊息一直留著。
+     一般大小的泡泡判斷跟以前完全一樣。 */
+  seen(e) {
+    if (!e || !e.isIntersecting) return false;
+    const bh = e.boundingClientRect ? e.boundingClientRect.height : 0;
+    const rh = e.rootBounds ? e.rootBounds.height : 0;
+    if (!(bh > 0) || !(rh > 0) || !e.intersectionRect) return e.intersectionRatio >= 0.9;
+    return e.intersectionRect.height >= 0.9 * Math.min(bh, rh) - 0.5;
+  },
+
+  /* 已經脫離畫面（renderAll 換掉）的舊節點，不在 vis 裡的話 round() 掃不到，會一直留在 left 與觀察器裡。
+     最多每秒掃一次。 */
+  sweep() {
+    const now = Date.now();
+    if (now - this.swept < 1000) return;
+    this.swept = now;
+    for (const bub of [...this.left.keys()]) if (!bub.isConnected) this.forget(bub);
+  },
+
   pump() {
+    this.sweep();
     if (!this.vis.size) { clearInterval(this.timer); this.timer = null; return; }
     if (this.timer) return;
     this.timer = setInterval(() => this.round(), this.TICK_MS);
@@ -8642,10 +8672,16 @@ const Burn = {
     for (const bub of [...this.vis]) {
       /* renderAll() 會把整串泡泡換掉，舊節點還留在集合裡 —— 順手清掉。 */
       if (!bub.isConnected) { this.forget(bub); continue; }
-      const left = (this.left.get(bub) ?? 0) - dt;
-      if (left > 0) { this.left.set(bub, left); this.paintOne(bub); continue; }
       const key = bub.dataset.burnKey;
+      const left = (this.left.get(bub) ?? 0) - dt;
+      if (left > 0) {
+        this.left.set(bub, left);
+        if (key) this.leftK.set(key, left);
+        this.paintOne(bub);
+        continue;
+      }
       this.forget(bub);
+      if (key) this.leftK.delete(key);
       /* 燒掉 = 從雲端刪掉。刪除會自己傳到兩邊，畫面由 MessagePresence 收尾，
          所以這裡不必自己動 DOM。 */
       if (key && S.delMsg) S.delMsg(key).catch(() => {});
@@ -8674,6 +8710,8 @@ const Burn = {
     this.io = null;
     this.vis.clear();
     this.left.clear();
+    this.leftK.clear();
+    this.swept = 0;
     this.on = true;
   },
 };
