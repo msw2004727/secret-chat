@@ -19,7 +19,10 @@ function run(scrolledUp) {
   follow.noteScroll(sc);
   if (scrolledUp) { sc.scrollTop = 600; follow.noteScroll(sc); }
   const row = { dataset: { k: "a" }, nextElementSibling: null, after() { sc.scrollHeight += 19; } };
-  const list = { querySelectorAll: (q) => (q === ".row" ? [row] : []) };
+  const list = {
+    querySelectorAll: (q) => (q === ".row" ? [row] : []),
+    querySelector: (q) => (q === '.row[data-k="a"]' ? row : null),
+  };
   const ctx = vm.createContext({
     follow,
     $: (id) => (id === "scroller" ? sc : id === "msgList" ? list : null),
