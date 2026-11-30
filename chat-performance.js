@@ -570,6 +570,22 @@ function drawCover(ctx, img, x, y, w, h) {
   ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
 }
 
+/* v62.32：按「字形」切字，不按 UTF-16 單位。emoji（代理對、ZWJ 組合、膚色、國旗）
+   以前會被拆成兩半各畫一次，截圖上變成 □ 或拆散的符號。沒有 Intl.Segmenter 的舊瀏覽器
+   退回以碼位切（至少代理對不會被拆開）。 */
+function textGraphemes(text) {
+  const out = [];
+  try {
+    if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+      const seg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+      for (const g of seg.segment(text)) out.push({ s: g.segment, i: g.index, j: g.index + g.segment.length });
+      return out;
+    }
+  } catch (_) {}
+  let i = 0;
+  for (const ch of text) { out.push({ s: ch, i, j: i + ch.length }); i += ch.length; }
+  return out;
+}
 function paintTextNodes(ctx, el, origin, view) {
   const rootDoc = el.ownerDocument;
   if (!rootDoc?.createTreeWalker || !view?.getComputedStyle) return;
@@ -589,15 +605,15 @@ function paintTextNodes(ctx, el, origin, view) {
     ctx.textAlign = "left";
     const opacity = parseFloat(cs.opacity);
     ctx.globalAlpha = Math.max(0.001, Number.isFinite(opacity) ? opacity : 1);
-    for (let i = 0; i < text.length; i++) {
-      if (text[i] === "\n") continue;
+    for (const g of textGraphemes(text)) {
+      if (g.s === "\n") continue;
       try {
         const range = rootDoc.createRange();
-        range.setStart(node, i);
-        range.setEnd(node, i + 1);
+        range.setStart(node, g.i);
+        range.setEnd(node, g.j);
         const box = range.getBoundingClientRect();
         if (box.width < 0.2 || box.height < 0.2) continue;
-        ctx.fillText(text[i], box.left - origin.left, box.top - origin.top + box.height / 2);
+        ctx.fillText(g.s, box.left - origin.left, box.top - origin.top + box.height / 2);
       } catch (_) {}
     }
     ctx.restore();
