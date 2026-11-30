@@ -12,7 +12,7 @@ const j = src.indexOf("\n};", i) + 3;
 assert.ok(i > 0 && j > i);
 const code = (head > 0 && head < i ? src.slice(head, i) : "") + src.slice(i, j) + "\nglobalThis.Burn = Burn;";
 
-function setup() {
+function setup(env = {}) {
   let ioCb = null, deleted = [], clock = 0;
   const observed = new Set();
   class IO {
@@ -24,11 +24,11 @@ function setup() {
   const intervals = [];
   const ctx = vm.createContext({
     IntersectionObserver: IO,
-    $: (id) => (id === "veil" ? { hidden: true } : id === "chat" ? { hidden: false } : {}),
-    document: { hidden: false },
+    $: (id) => (id === "veil" ? { hidden: env.veil !== true } : id === "chat" ? { hidden: env.chatHidden === true } : {}),
+    document: { hidden: env.docHidden === true },
     S: { open: false, delMsg: async (k) => { deleted.push(k); } },
     burnFeatureOn: () => true,
-    isBurn: () => true, isMine: () => false, burnSecondsFor: () => 10,
+    isBurn: () => true, isMine: (m) => !!(m && m.mine), burnSecondsFor: () => 10,
     localStorage: { getItem: () => null, setItem() {} },
     BURN_KEY: (r) => "b" + r, toast() {},
     setInterval: (f) => { intervals.push(f); return intervals.length; },
@@ -100,6 +100,33 @@ const entry = (target, bh, rh, shown) => ({
   assert.equal(t.B.leftK.size, 0);
   assert.equal(t.B.left.size, 0);
 }
+// 只燒對方傳來的：自己送的不掛、不倒數、不刪（刪了救不回來的最後防線，要有行為測試）
+{
+  const t = setup();
+  const b = { dataset: {}, isConnected: true, querySelector: () => ({ textContent: "" }) };
+  t.B.watch(b, { k: "own", mine: true });
+  assert.equal(t.B.left.has(b), false, "自己送的不可以掛上倒數");
+  assert.equal(t.observed.has(b), false, "自己送的不可以被觀察");
+  for (let n = 0; n < 80; n++) t.B.round();
+  assert.deepEqual(t.deleted, []);
+}
+// 不燒的三個條件：切到背景、閒置遮罩蓋著、退回偽裝首頁 → 不倒數、不呼叫 delMsg
+for (const [name, env] of [["背景", { docHidden: true }], ["遮罩", { veil: true }], ["首頁", { chatHidden: true }]]) {
+  const t = setup(env);
+  const b = { dataset: {}, isConnected: true, querySelector: () => ({ textContent: "" }) };
+  t.B.watch(b, { k: "m-" + name });
+  t.fire([entry(b, 100, 500, 100)]);
+  assert.equal(t.B.awake(), false, `${name}：awake() 要是 false`);
+  for (let n = 0; n < 80; n++) t.B.round();            // 20 秒
+  assert.equal(t.B.left.get(b), 10, `${name}：秒數不可以減少`);
+  assert.deepEqual(t.deleted, [], `${name}：不可以刪訊息`);
+}
+// 對照：三個條件都不成立時才會燒
+{
+  const t = setup();
+  assert.equal(t.B.awake(), true);
+}
+
 // 不燒的三個條件仍在
 assert.match(src.slice(i, j), /return !document\.hidden && \$\("veil"\)\?\.hidden !== false && \$\("chat"\)\?\.hidden === false;/);
 
