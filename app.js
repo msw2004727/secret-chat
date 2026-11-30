@@ -32,7 +32,7 @@ const CFG = window.CONFIG;
      ‧ sw.js 的 VERSION（"sc-" + 版號）
    儀表板上方會把三者印出來比對 —— 只要對不起來，就代表這台裝置
    還跑著舊的那一份，不是程式有問題。 */
-const APP_VERSION = "v62.36";
+const APP_VERSION = "v62.37";
 /* 網址一進來就被收進 __sq。模擬器參數要在那之前抄下來，而且只在本機生效。 */
 const LOCAL_PREVIEW = (() => {
   try {
@@ -1571,6 +1571,12 @@ async function ensureSignedIn(auth, authMod, existing) {
   return auth.currentUser || null;
 }
 
+/* v62.37：進房流程在「訂閱訊息」之前的每一步都要有上限。網路不穩時 Firebase 的 get()／set()
+   可能一直不回來，以前整個進房就卡在「還沒有訊息」、按送出說「還在連線中」、斷線提示也不出現。 */
+const ENTER_STEP_MS = 4000;      // 已讀位置、心形標記、推播訂閱的單次讀取
+const PUSH_RECONCILE_MS = 8000;  // 推播位址對帳（背景做，不擋進房）
+const PRUNE_BUDGET_MS = 6000;    // 清過期訊息的總時間上限
+
 function withTimeout(p, ms) {
   return Promise.race([
     p,
@@ -2142,7 +2148,9 @@ const Push = {
    * ⚠️ 瀏覽器那邊整個不見了（被 iOS 撤銷）而權限還在的話，直接重訂。
    *    permission 已經是 granted 時 subscribe() 不需要使用者手勢 ——
    *    不重訂的話使用者只會一直看到「開關又自己關掉了」。 */
-  async reconcile(rec) {
+  /* save：開始對帳那一輪的寫入函式（v62.37，對帳移到背景後，途中換房也不會寫進別間）。
+     live：這一輪還在不在；不在了就不動 S.pushRec。 */
+  async reconcile(rec, save = S.savePush, live = () => true) {
     if (!this.supported()) return "gone";
     if (this.permission() !== "granted") return "gone";    // 權限被收回＝真的沒了
 
@@ -2176,7 +2184,7 @@ const Push = {
           但寫回去時一律寫成明確的布林值 —— 對帳完的那一筆就不再是舊格式了。
        ⚠️ 寫不進去（離線、規則擋）只算 "unknown"，**不可以**當成 "gone" ——
           那會因為一次網路不順就把一筆好好的訂閱刪掉。 */
-    if (!S.savePush) return "unknown";
+    if (!save) return "unknown";
     const next = {
       ep: j.endpoint, k: j.keys.p256dh, a: j.keys.auth, t: Date.now(),
       nm: !(rec && rec.nm === false),
@@ -2184,8 +2192,8 @@ const Push = {
     if (rec && rec.on === true) next.on = true;
     if (rec && typeof rec.lm === "number") next.lm = rec.lm;
     if (rec && typeof rec.lo === "number") next.lo = rec.lo;
-    try { await S.savePush(next); } catch (_) { return "unknown"; }
-    S.pushRec = next;
+    try { await save(next); } catch (_) { return "unknown"; }
+    if (live()) S.pushRec = next;
     return "ok";
   },
 
@@ -5635,10 +5643,13 @@ async function enterChat() {
         會把「你隱身時已經看過的那一段」又標成未讀。本機那一筆才是真的。 */
   if (readReceiptSend()) {
     try {
-      const snap = await get(ref(db, `${base}/read/${S.clientId}`));
+      const snap = await withTimeout(get(ref(db, `${base}/read/${S.clientId}`)), ENTER_STEP_MS);
       const v = snap.val();
       if (typeof v === "string") S.entryReadKey = v;
-    } catch (_) {}
+    } catch (_) {
+      /* v62.37：讀不到（逾時、離線）就退回本機那一筆，分隔線至少有個位置 */
+      S.entryReadKey = ReadMark.load(S.roomId);
+    }
     if (myGen !== S.gen) return;
   } else {
     /* 沒有回報已讀的情況（多人房、隱身、或使用者把 showReadReceipt 關掉的私人房）
@@ -5825,8 +5836,10 @@ async function enterChat() {
   bindPetGroupSync(f, S.roomId, S.clientId, S.subs);
 
   /* 球雨：左上角「在線上」連點 3 下。只同步開始時間和提早結束，球的物理各端自己算。 */
-  if (!window.BallRain) { try { await import("./rain.js"); } catch (_) {} }
-  if (window.BallRain) {
+  /* v62.37：rain.js 改成背景載入，不再擋住後面的訂閱。載完時若已經離開這一輪就不掛
+     （以前載入期間離房，訂閱會被推進下一輪已經換掉的陣列，變成解不掉的孤兒）。 */
+  const setupRain = () => {
+    if (myGen !== S.gen || !window.BallRain) return;
     const rain = window.BallRain;
     rain.now = nowServer;
     rain.me = S.clientId;
@@ -5836,7 +5849,9 @@ async function enterChat() {
       if (myGen !== S.gen) return;
       try { window.BallRain.sync(snap.val()); } catch (_) {}
     }));
-  }
+  };
+  if (window.BallRain) setupRain();
+  else import("./rain.js").then(setupRain, () => {});
 
   /* --- 6.2d 置頂公告（v45）---
      一間房只有一則，整包 onValue 訂閱：資料很小，而且「新的蓋掉舊的」
@@ -5940,8 +5955,35 @@ async function enterChat() {
        ⚠️ 掛在裝置代號底下：換裝置時用設定面板的移轉碼把代號帶過去就接得上。
        ⚠️ 只在「這一輪真的產生新標記」時才寫，所以進房通常是 0 次寫入。 */
     const markRef = ref(db, `${base}/hm/${me}`);
+    const cleanMarks = (arr) => (Array.isArray(arr) ? arr : [])
+      .map((m) => ({ a: String((m && m.a) || ""), n: Number(m && m.n) || 0 }));
+    /* v62.37：雲端那份有沒有真的讀到。讀取逾時或失敗時 S.marks 只是空的起點，
+       不是雲端的內容 —— 這時候若直接 set，會用「只有這一輪新標記」的清單把雲端的歷史整顆蓋掉，救不回來。
+       所以讀不到的話，寫之前先補讀一次並合併；補讀也失敗，這一輪就不寫（標記留在畫面上，下次進房再存）。
+       讀到了但內容是空的、或解不開（換過密碼），照舊可以寫。 */
+    let marksLoaded = false;
+    const readCloudMarks = async () => {
+      const snap = await withTimeout(get(markRef), ENTER_STEP_MS);
+      const v = snap.val();
+      if (!v || !v.c || !v.iv) return [];
+      try {
+        const body = await unseal(S.key, v);
+        return cleanMarks(body && body.v).filter((m) => m.n > 0);
+      } catch (_) { return []; }               // 解不開：舊內容已經用不到，視同空的
+    };
     S.saveMarks = async (listRaw) => {
-      const list = (listRaw || []).map((m) => ({ a: String(m.a || ""), n: Number(m.n) || 0 }));
+      let list = cleanMarks(listRaw);
+      if (!marksLoaded) {
+        let cloud;
+        try { cloud = await readCloudMarks(); }
+        catch (_) { return; }                  // 還是讀不到：不寫，免得蓋掉雲端的歷史
+        if (myGen !== S.gen) return;
+        const byAnchor = new Map(cloud.map((m) => [m.a, m]));
+        for (const m of list) byAnchor.set(m.a, m);          // 這一輪的新資料優先
+        list = [...byAnchor.values()].slice(-Heart.MAX_MARKS);
+        S.marks = list.filter((m) => m.n > 0);
+        marksLoaded = true;
+      }
       await set(markRef, await seal(S.key, { v: list }));
     };
     S.dropMarks = () => remove(markRef);
@@ -5949,9 +5991,10 @@ async function enterChat() {
     /* 先讀標記再掛計數訂閱：onData 一回來就會叫 placeMarks()，
        那時候 S.marks 要已經是雲端的內容，不然第一次會畫成空的再閃一下。 */
     try {
-      const snap = await get(markRef);
+      const snap = await withTimeout(get(markRef), ENTER_STEP_MS);
       const v = snap.val();
       if (myGen !== S.gen) return;
+      marksLoaded = true;                      // 讀到了（就算是空的）
       if (v && v.c && v.iv) {
         const body = await unseal(S.key, v);
         if (myGen !== S.gen) return;
@@ -5963,7 +6006,8 @@ async function enterChat() {
         }
       }
     } catch (_) {
-      /* 解不開（換過密碼）或讀不到 —— 標記只是裝飾，不值得為它擋住進房。 */
+      /* 解不開（換過密碼）或讀不到 —— 標記只是裝飾，不值得為它擋住進房。
+         讀不到時 marksLoaded 仍是 false，saveMarks 會先補讀合併，不會蓋掉雲端（v62.37）。 */
     }
 
     S.subs.push(onValue(heartRef, (snap) => {
@@ -6071,7 +6115,7 @@ async function enterChat() {
   if (Push.supported()) {
     let rec = null;
     try {
-      const snap = await get(pushRef);
+      const snap = await withTimeout(get(pushRef), ENTER_STEP_MS);
       if (myGen !== S.gen) return;
       rec = snap.exists() ? (snap.val() || {}) : null;
       S.pushRec = rec;
@@ -6092,18 +6136,27 @@ async function enterChat() {
           v52 起「只開上線通知」是合法狀態（rec 在、nm 是 false）——
           用 S.pushOn 當條件的話，那種裝置的位址就永遠不會對帳，
           iOS 換掉位址之後上線通知會安靜地永遠收不到。 */
+    /* v62.37：對帳移到背景，不再擋住進房（裡面有 serviceWorker.ready，沒註冊時永遠不會完成）。
+       ⚠️ 逾時一律算 "unknown"，絕不走到下面刪訂閱那條路。
+       ⚠️ 送出函式在開始時就記下來，對帳途中換了房也只會寫回這一間。 */
     if (rec) {
-      const state = await Push.reconcile(rec);
-      if (myGen !== S.gen) return;
-      /* ⚠️ 只有 "gone"（確定這台裝置沒有訂閱了）才動手。
-            "unknown" 是「這次確認不了」—— 網路不順、SW 還沒 ready 都會走到那裡，
-            照著刪的話會為了一次小狀況毀掉一筆本來好好的訂閱。 */
-      if (state === "gone") {
-        S.pushOn = false;
-        S.onlineOn = false;
-        S.pushRec = null;
-        S.dropPush().catch(() => {});
-      }
+      const save = S.savePush;
+      (async () => {
+        let state = "unknown";
+        try { state = await withTimeout(Push.reconcile(rec, save, () => myGen === S.gen), PUSH_RECONCILE_MS); }
+        catch (_) { state = "unknown"; }
+        if (myGen !== S.gen) return;
+        /* ⚠️ 只有 "gone"（確定這台裝置沒有訂閱了）才動手。
+              "unknown" 是「這次確認不了」—— 網路不順、SW 還沒 ready 都會走到那裡，
+              照著刪的話會為了一次小狀況毀掉一筆本來好好的訂閱。 */
+        if (state === "gone") {
+          S.pushOn = false;
+          S.onlineOn = false;
+          S.pushRec = null;
+          S.dropPush().catch(() => {});
+        }
+        syncSettingsUI();
+      })();
     }
     syncSettingsUI();
   }
@@ -6140,7 +6193,7 @@ async function enterChat() {
   const ttl = ttlHours();
   if (ttl > 0) {
     const cutoff = Date.now() + clockOffset - ttl * 3600 * 1000;
-    await pruneStale(f, `${base}/m`, cutoff);
+    await pruneStale(f, `${base}/m`, cutoff, Date.now() + PRUNE_BUDGET_MS);
   }
 
   /* ⚠️ 這一行不可以省（v29）。2699 那道守衛之後還有三個 await
@@ -6547,18 +6600,24 @@ async function serverOffset(f) {
   } catch (_) { return 0; }
 }
 
-async function pruneStale(f, mPath, cutoff) {
+/* deadline（v62.37）：總時間上限。時間到就不再開新的一輪，每一步也最多等到 deadline；
+   刪除條件不變（伺服器時間的 cutoff，在校時之後才算）。沒刪完的下次有人進房再刪。 */
+async function pruneStale(f, mPath, cutoff, deadline = Infinity) {
   const { db, ref, get, update, query, orderByChild, endAt, limitToFirst } = f;
   const mRef = ref(db, mPath);
   let removed = 0;
+  const left = () => Math.max(1, Math.min(60000, deadline - Date.now()));   // setTimeout 超過 2^31 會立刻觸發，所以設上限
+  /* 沒給 deadline 的呼叫端（未讀計數那邊）維持原本的行為，不套逾時 */
+  const cap = (pr, ms) => (deadline === Infinity ? pr : withTimeout(pr, ms));
   try {
     for (let pass = 0; pass < 20; pass++) {
-      const stale = await get(query(mRef, orderByChild("t"), endAt(cutoff), limitToFirst(500)));
+      if (Date.now() >= deadline) break;
+      const stale = await cap(get(query(mRef, orderByChild("t"), endAt(cutoff), limitToFirst(500))), Math.min(ENTER_STEP_MS * 2, left()));
       const updates = {};
       stale.forEach((c) => { updates[c.key] = null; });
       const n = Object.keys(updates).length;
       if (!n) break;
-      await update(mRef, updates);
+      await cap(update(mRef, updates), left());
       removed += n;
       if (n < 500) break;
     }
