@@ -32,7 +32,7 @@ const CFG = window.CONFIG;
      ‧ sw.js 的 VERSION（"sc-" + 版號）
    儀表板上方會把三者印出來比對 —— 只要對不起來，就代表這台裝置
    還跑著舊的那一份，不是程式有問題。 */
-const APP_VERSION = "v62.38";
+const APP_VERSION = "v62.39";
 /* 網址一進來就被收進 __sq。模擬器參數要在那之前抄下來，而且只在本機生效。 */
 const LOCAL_PREVIEW = (() => {
   try {
@@ -5980,9 +5980,15 @@ async function enterChat() {
         try { cloud = await readCloudMarks(); }
         catch (_) { return; }                  // 還是讀不到：不寫，免得蓋掉雲端的歷史
         if (myGen !== S.gen) return;
-        const byAnchor = new Map(cloud.map((m) => [m.a, m]));
-        for (const m of list) byAnchor.set(m.a, m);          // 這一輪的新資料優先
-        list = [...byAnchor.values()].slice(-Heart.MAX_MARKS);
+        /* 合併規則跟 Heart 平常累加一樣（v62.39）：接在雲端清單後面，
+           跟最後一枚是同一個錨點就把次數相加，不是用新的蓋掉舊的（那會少算雲端那部分）。 */
+        const merged = cloud.slice();
+        for (const m of list) {
+          const top = merged[merged.length - 1];
+          if (top && top.a === m.a) merged[merged.length - 1] = { a: m.a, n: top.n + m.n };
+          else merged.push(m);
+        }
+        list = merged.slice(-Heart.MAX_MARKS);
         S.marks = list.filter((m) => m.n > 0);
         marksLoaded = true;
       }
