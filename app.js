@@ -32,7 +32,7 @@ const CFG = window.CONFIG;
      ‧ sw.js 的 VERSION（"sc-" + 版號）
    儀表板上方會把三者印出來比對 —— 只要對不起來，就代表這台裝置
    還跑著舊的那一份，不是程式有問題。 */
-const APP_VERSION = "v62.26";
+const APP_VERSION = "v62.27";
 /* 網址一進來就被收進 __sq。模擬器參數要在那之前抄下來，而且只在本機生效。 */
 const LOCAL_PREVIEW = (() => {
   try {
@@ -4440,7 +4440,7 @@ function fmtBytes(n) {
 
 /* 把一個圖片檔變成「可以送出去的照片訊息」。
    回傳 payload；過程中會呼叫 onProgress(0～1)。 */
-async function buildPhoto(file, onProgress) {
+async function buildPhoto(file, onProgress, up = upCtx()) {
   const f = S.fb;
   if (!f || !f.st || !f.storage) throw new Error("sc/no-storage");
 
@@ -4448,13 +4448,16 @@ async function buildPhoto(file, onProgress) {
   const bitmap = await decodeImage(file);
   let thumb, full;
   try {
+    upCheck(up);
     thumb = await scaleImage(file, { bitmap,
       max: CFG.photoThumbSize, quality: CFG.photoThumbQuality,
     });
+    upCheck(up);
     full = await scaleImage(file, { bitmap,
       max: CFG.photoMaxSize, quality: CFG.photoQuality, wantBlob: true,
     });
   } finally { bitmap.close?.(); }
+  upCheck(up);
   if (!full.blob) throw new Error("sc/encode-failed");
 
   const capMB = CFG.photoMaxUploadMB || 6;
@@ -4467,23 +4470,12 @@ async function buildPhoto(file, onProgress) {
   // 用房間金鑰加密。⚠️ 每個檔案自己一組 iv，絕對不可以共用。
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const plain = await full.blob.arrayBuffer();
-  const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, S.key, plain);
+  upCheck(up);
+  const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, up.key, plain);
+  upCheck(up);
 
-  const path = `media/${S.roomId}/${mediaId()}`;
-  const ref = f.st.ref(f.storage, path);
-
-  /* contentType 一律 application/octet-stream —— 密文沒有 MIME 可言，
-     而且 storage.rules 就是靠這個擋掉「有人拿這個桶子當圖床」。 */
-  const task = f.st.uploadBytesResumable(ref, new Uint8Array(cipher), {
-    contentType: "application/octet-stream",
-    cacheControl: "private, max-age=604800",
-    customMetadata: { owner: (f.auth && f.auth.currentUser && f.auth.currentUser.uid) || "" },
-  });
-  await new Promise((res, rej) => {
-    task.on("state_changed",
-      (snap) => { if (onProgress && snap.totalBytes) onProgress(snap.bytesTransferred / snap.totalBytes); },
-      rej, res);
-  });
+  const path = `media/${up.roomId}/${mediaId()}`;
+  await upPut(f, up, path, cipher, onProgress);
 
   // 自己送出去的圖直接進暫存，之後點開完全不用連網
   Media.put(path, full.blob);
@@ -4496,6 +4488,41 @@ async function buildPhoto(file, onProgress) {
     fi: b64(iv),                  // 原圖的 iv
     fb: full.blob.size,           // 原圖大小（顯示用）
   };
+}
+
+/* ⚠️ v62.27：照片／影片上傳要綁在「開始上傳的那一輪進房」。
+   上傳途中切 App 會 panicExit → leaveChat（S.gen++、金鑰與房號清空），
+   回來若進了別間房，舊的流程不可以再讀 S.key／S.roomId／S.send ——
+   否則 A 房的照片會用 B 房金鑰送進 B 房。
+   規則：開頭記下 gen、金鑰、房號、送出函式；每次 await 回來只用 gen 比對，
+   對不上就安靜停（不送、不跳提示、不寫暫存）。leaveChat 會取消進行中的上傳。 */
+const UP_STALE = "sc/stale";
+const UpTasks = new Set();
+function upCtx() { return { gen: S.gen, key: S.key, roomId: S.roomId, send: S.send }; }
+function upStale(up) { return !up || up.gen !== S.gen; }
+function upCheck(up) { if (upStale(up)) throw new Error(UP_STALE); }
+function upCancelAll() {
+  for (const t of UpTasks) { try { t.cancel(); } catch (_) {} }
+  UpTasks.clear();
+}
+async function upPut(f, up, path, cipher, onProgress) {
+  const ref = f.st.ref(f.storage, path);
+  /* contentType 一律 application/octet-stream —— 密文沒有 MIME 可言，
+     而且 storage.rules 就是靠這個擋掉「有人拿這個桶子當圖床」。 */
+  const task = f.st.uploadBytesResumable(ref, new Uint8Array(cipher), {
+    contentType: "application/octet-stream",
+    cacheControl: "private, max-age=604800",
+    customMetadata: { owner: (f.auth && f.auth.currentUser && f.auth.currentUser.uid) || "" },
+  });
+  UpTasks.add(task);
+  try {
+    await new Promise((res, rej) => {
+      task.on("state_changed",
+        (snap) => { if (onProgress && snap.totalBytes && !upStale(up)) onProgress(snap.bytesTransferred / snap.totalBytes); },
+        rej, res);
+    });
+  } finally { UpTasks.delete(task); }
+  upCheck(up);
 }
 
 /* 取回原檔（照片原圖或影片）：先問暫存，沒有才下載 + 解密 + 存進暫存。
@@ -4800,11 +4827,12 @@ function maybeIncompatible(file) {
   return t === "video/quicktime" || n.endsWith(".mov");
 }
 
-async function buildVideo(file, onProgress) {
+async function buildVideo(file, onProgress, up = upCtx()) {
   const f = S.fb;
   if (!f || !f.st || !f.storage) throw new Error("sc/no-storage");
 
   const info = await probeVideo(file);
+  upCheck(up);
 
   const maxSec = CFG.videoMaxSeconds || 30;
   if (info.dur > maxSec + 0.5) {
@@ -4817,20 +4845,12 @@ async function buildVideo(file, onProgress) {
 
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const plain = await file.arrayBuffer();
-  const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, S.key, plain);
+  upCheck(up);
+  const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, up.key, plain);
+  upCheck(up);
 
-  const path = `media/${S.roomId}/${mediaId()}`;
-  const ref = f.st.ref(f.storage, path);
-  const task = f.st.uploadBytesResumable(ref, new Uint8Array(cipher), {
-    contentType: "application/octet-stream",
-    cacheControl: "private, max-age=604800",
-    customMetadata: { owner: (f.auth && f.auth.currentUser && f.auth.currentUser.uid) || "" },
-  });
-  await new Promise((res, rej) => {
-    task.on("state_changed",
-      (snap) => { if (onProgress && snap.totalBytes) onProgress(snap.bytesTransferred / snap.totalBytes); },
-      rej, res);
-  });
+  const path = `media/${up.roomId}/${mediaId()}`;
+  await upPut(f, up, path, cipher, onProgress);
 
   // 自己傳的影片直接進暫存，再看一次不用重抓
   Media.put(path, new Blob([plain], { type: file.type || "video/mp4" }));
@@ -4860,10 +4880,12 @@ async function sendPhotos(files) {
   const imgs = files.filter((f) => f && f.type.startsWith("image/"));
   if (!imgs.length) { toast("只能傳圖片"); return; }
 
+  const up = upCtx();
   const bar = $("upBar"), fill = $("upFill"), label = $("upText");
   if (bar) bar.hidden = false;
 
   for (let i = 0; i < imgs.length; i++) {
+    if (upStale(up)) return;               // 已經離開這一輪：後面幾張都不處理
     const file = imgs[i];
     const many = imgs.length > 1 ? `（${i + 1}/${imgs.length}）` : "";
     if (label) label.textContent = `處理中${many}`;
@@ -4872,10 +4894,12 @@ async function sendPhotos(files) {
       const payload = await buildPhoto(file, (p) => {
         if (label) label.textContent = `上傳中 ${Math.round(p * 100)}%${many}`;
         if (fill) fill.style.width = Math.max(6, Math.round(p * 100)) + "%";
-      });
+      }, up);
+      upCheck(up);
       const r = S.replyTo; setReply(null);
-      await S.send(withNick(withReply(withBurn(payload), r)));
+      await up.send(withNick(withReply(withBurn(payload), r)));
     } catch (err) {
+      if (upStale(up) || (err && err.message === UP_STALE)) return;   // 離房：安靜停，首頁不跳提示
       console.error(err);
       if (err.message === "sc/too-big") {
         toast(`這張壓縮後還有 ${fmtBytes(err.scSize)}，超過 ${CFG.photoMaxUploadMB} MB 上限`, 5000);
@@ -4919,6 +4943,7 @@ async function sendVideo(file) {
     return;
   }
 
+  const up = upCtx();
   const bar = $("upBar"), fill = $("upFill"), label = $("upText");
   if (bar) bar.hidden = false;
   if (label) label.textContent = "讀取影片…";
@@ -4928,9 +4953,10 @@ async function sendVideo(file) {
     const payload = await buildVideo(file, (p) => {
       if (label) label.textContent = `上傳中 ${Math.round(p * 100)}%`;
       if (fill) fill.style.width = Math.max(6, Math.round(p * 100)) + "%";
-    });
+    }, up);
+    upCheck(up);
     const r = S.replyTo; setReply(null);
-    await S.send(withNick(withReply(withBurn(payload), r)));
+    await up.send(withNick(withReply(withBurn(payload), r)));
 
     /* iPhone 的 .mov 有機會在對方的 Windows 桌機上放不出來（缺 HEVC 解碼器）。
        送成功之後才提醒，不要在送出前擋人 —— 大多數情況其實是好的。 */
@@ -4938,6 +4964,7 @@ async function sendVideo(file) {
       toast("已送出。iPhone 的 .mov 在部分電腦上可能放不出來，若對方說看不到：設定 → 相機 → 格式 → 相容性最佳", 8000);
     }
   } catch (err) {
+    if (upStale(up) || (err && err.message === UP_STALE)) return;   // 離房：安靜停，首頁不跳提示
     console.error(err);
     const msg = String(err && err.message || "");
     if (msg === "sc/too-long") {
@@ -9421,12 +9448,15 @@ function bindChatUI() {
     if (!text) return;
     if (!S.send) { toast("還在連線中，請稍候一下"); return; }
     const reply = S.replyTo;
+    const gen = S.gen;
     input.value = ""; autoGrow(); setReply(null);
     if (S.stopTyping) S.stopTyping();          // 送出了就不是「正在輸入」了
     /* 即焚旗標（v50）：包進**加密內容**裡，不是另開一個明文欄位 ——
        開在外面的話，雲端一眼就看得出哪幾則是會燒的。 */
     try { await S.send(withNick(withReply(withBurn({ k: "tx", d: text }), reply))); }
     catch (err) {
+      /* v62.27：已經離房（切 App 退回首頁）就安靜放掉：不在首頁跳提示，也不把字塞回已收起的輸入框 */
+      if (gen !== S.gen) return;
       console.error(err); toast("送出失敗，請檢查網路");
       input.value = text; autoGrow(); setReply(reply);
     }
@@ -10711,6 +10741,8 @@ function leaveChat() {
   S.messagePresence = null;
   S.bubbleWindow = null;
   S.gen++;                                   // 雙保險：即使有殘留 callback 也不會再作用
+  upCancelAll();                             // v62.27：進行中的照片／影片上傳一起取消，不會送進下一間房
+  { const ub = $("upBar"), uf = $("upFill"); if (ub) ub.hidden = true; if (uf) uf.style.width = "0%"; }
   S.games?.close();
 
   // 2. 收掉所有浮層

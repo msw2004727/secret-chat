@@ -127,7 +127,10 @@ const ctx = vm.createContext({
   mediaId: () => 'mid',
   b64: () => 'iv',
 });
-vm.runInContext(body + '\nglobalThis.probeVideo=probeVideo;globalThis.buildVideo=buildVideo;', ctx);
+/* v62.27：buildVideo 改用 upCtx／upPut（綁定進房輪次），一起載入 */
+const upHelpers = src.slice(src.indexOf('const UP_STALE ='), src.indexOf('/* 取回原檔'));
+assert.ok(upHelpers.includes('async function upPut('));
+vm.runInContext(upHelpers + '\n' + body + '\nglobalThis.probeVideo=probeVideo;globalThis.buildVideo=buildVideo;', ctx);
 
 function fakeFile(size = 2048) {
   return { size, type: 'video/mp4', name: 'clip.mp4', async arrayBuffer() { state.reads++; return new ArrayBuffer(8); } };
