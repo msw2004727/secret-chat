@@ -293,4 +293,15 @@ import { tiltAngle, tiltAcquire, tiltRelease, tiltAsk } from "./tilt.js";
     });
   }
   window.addEventListener("resize", () => { if (st) layout(); });
+  /* v62.32：球雨進行中，輸入列長高（多行、貼圖面板）或 iOS 鍵盤開關（不會觸發 window resize）時，
+     地板也要跟著重量，球才不會堆在錯的高度、壓住輸入列。 */
+  try {
+    if (typeof ResizeObserver === "function") {
+      const ro = new ResizeObserver(() => { if (st) layout(); });
+      ro.observe(chat);
+      if (input) ro.observe(input);
+      if (head) ro.observe(head);
+    }
+    window.visualViewport?.addEventListener("resize", () => { if (st) layout(); });
+  } catch (_) {}
 })();
