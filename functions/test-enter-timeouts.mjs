@@ -41,7 +41,7 @@ function makeStub() {
 }
 const stub = makeStub();
 
-async function run(hang) {
+async function run(hang, opt = {}) {
   const subs = [];
   const writes = [];
   const never = new Promise(() => {});
@@ -54,7 +54,16 @@ async function run(hang) {
     db: {},
     ref: (_db, path) => ({ path: path || "" }),
     query: (r) => r, orderByKey: () => 0, orderByChild: () => 0, limitToLast: () => 0, limitToFirst: () => 0, endBefore: () => 0, endAt: () => 0,
-    get: (r) => { if (hang === "get:" + r.path.split("/").slice(2).join("/")) { hit++; return never; } return Promise.resolve(snapOf(r.path)); },
+    get: (r) => {
+      const key = r.path.split("/").slice(2).join("/");
+      if (key === "hm/HM" && opt.cloudMarks) {
+        hmReads++;
+        if (hmReads <= (opt.hmHangs || 0)) { hit++; return never; }
+        return Promise.resolve({ val: () => ({ c: 1, iv: 1, body: { v: opt.cloudMarks } }), exists: () => true, forEach() {} });
+      }
+      if (hang === "get:" + key) { hit++; return never; }
+      return Promise.resolve(snapOf(r.path));
+    },
     set: (r, v) => { writes.push(["set", r.path, v]); return Promise.resolve(); },
     update: (r, v) => { writes.push(["update", r.path, v]); return Promise.resolve(); },
     remove: (r) => { writes.push(["remove", r.path]); return Promise.resolve(); },
@@ -69,7 +78,7 @@ async function run(hang) {
     onDisconnect: () => ({ remove: () => Promise.resolve() }),
     runTransaction: () => Promise.resolve(),
   };
-  let reconciled = 0, dropped = 0, hit = 0;
+  let reconciled = 0, dropped = 0, hit = 0, hmReads = 0;
   const S = {
     gen: 0, roomId: "R".repeat(32), key: {}, clientId: "dev", subs: [], keys: new Set(), msgs: [],
     failed: new Set(), pending: new Set(), deletedKeys: new Set(), open: false, stealth: false,
@@ -80,6 +89,9 @@ async function run(hang) {
     connect: async () => f,
     readReceiptSend: () => true,
     bondId: () => "HM",
+    seal: async (_k, obj) => obj,
+    unseal: async (_k, v) => v.body,
+    Heart: new Proxy({ MAX_MARKS: 50 }, { get: (t, k) => (k in t ? t[k] : stub) }),
     ReadMark: { load: () => "LOCAL" },
     ttlHours: () => 1,
     CFG: { pageSize: 50 },
@@ -111,7 +123,7 @@ async function run(hang) {
   return {
     ms: Date.now() - t0, sendReady: typeof S.send === "function",
     subscribed: subs.some(([k, path]) => k === "child" && path.endsWith("/m")),
-    writes, reconciled, dropped, hit, S, p,
+    writes, reconciled, dropped, hit, S, p, get hmReads() { return hmReads; },
   };
 }
 
@@ -126,6 +138,36 @@ for (const hang of ["get:read/dev", "get:hm/HM", "get:push/dev", "reconcile", "o
   assert.equal(pushRemoved, false, `${hang}：推播訂閱不可以被刪`);
   assert.equal(r.dropped, 0, `${hang}：不可以走到 dropPush`);
 }
+// 心形標記：讀取逾時 → 這一輪產生新標記 → 寫入前先補讀合併，雲端舊標記仍在
+{
+  const old = [{ a: "old1", n: 3 }, { a: "old2", n: 1 }];
+  const r = await run("none", { cloudMarks: old, hmHangs: 1 });
+  assert.equal(r.hit, 1, "第一次讀取要真的卡住");
+  assert.ok(r.subscribed && r.sendReady);
+  await r.S.saveMarks([{ a: "new", n: 2 }]);
+  const w = r.writes.filter(([op, path]) => op === "set" && path.endsWith("/hm/HM"));
+  assert.equal(w.length, 1);
+  assert.equal(JSON.stringify(w[0][2].v.map((m) => m.a)), JSON.stringify(["old1", "old2", "new"]), "雲端舊標記不可以被蓋掉");
+  // 合併過一次之後就算讀到了，之後照常寫，不再補讀
+  const reads = r.hmReads;
+  await r.S.saveMarks([...w[0][2].v, { a: "new2", n: 1 }]);
+  assert.equal(r.hmReads, reads);
+}
+// 補讀也讀不到：這一輪不寫
+{
+  const r = await run("none", { cloudMarks: [{ a: "old", n: 5 }], hmHangs: 99 });
+  await r.S.saveMarks([{ a: "new", n: 1 }]);
+  assert.equal(r.writes.filter(([op, path]) => op === "set" && path.endsWith("/hm/HM")).length, 0, "讀不到雲端就不可以覆寫");
+}
+// 讀到了但是空的：照舊可以寫
+{
+  const r = await run("none", { cloudMarks: [], hmHangs: 0 });
+  await r.S.saveMarks([{ a: "new", n: 1 }]);
+  const w = r.writes.filter(([op, path]) => op === "set" && path.endsWith("/hm/HM"));
+  assert.equal(w.length, 1);
+  assert.equal(JSON.stringify(w[0][2].v.map((m) => m.a)), JSON.stringify(["new"]));
+}
+
 // 已讀位置讀不到：退回本機那一筆
 {
   const r = await run("get:read/dev");
@@ -158,5 +200,7 @@ for (const hang of ["get:read/dev", "get:hm/HM", "get:push/dev", "reconcile", "o
 assert.match(enter, /await pruneStale\(f, `\$\{base\}\/m`, cutoff, Date\.now\(\) \+ PRUNE_BUDGET_MS\);[\s\S]*?if \(myGen !== S\.gen\) return;/);
 assert.doesNotMatch(enter, /await import\("\.\/rain\.js"\)/);
 assert.doesNotMatch(enter, /await Push\.reconcile/);
+assert.match(enter, /\(async \(\) => \{\s*let state = "unknown";\s*try \{ state = await withTimeout\(Push\.reconcile\(rec, save, \(\) => myGen === S\.gen\), PUSH_RECONCILE_MS\); \}/, "對帳要在背景的 async IIFE 裡跑");
+assert.match(enter, /const save = S\.savePush;\s*\(async \(\) => \{/, "對帳的 IIFE 不可以被 await");
 
 console.log("test-enter-timeouts ok");

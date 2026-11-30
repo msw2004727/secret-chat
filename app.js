@@ -1571,7 +1571,7 @@ async function ensureSignedIn(auth, authMod, existing) {
   return auth.currentUser || null;
 }
 
-/* v62.35：進房流程在「訂閱訊息」之前的每一步都要有上限。網路不穩時 Firebase 的 get()／set()
+/* v62.37：進房流程在「訂閱訊息」之前的每一步都要有上限。網路不穩時 Firebase 的 get()／set()
    可能一直不回來，以前整個進房就卡在「還沒有訊息」、按送出說「還在連線中」、斷線提示也不出現。 */
 const ENTER_STEP_MS = 4000;      // 已讀位置、心形標記、推播訂閱的單次讀取
 const PUSH_RECONCILE_MS = 8000;  // 推播位址對帳（背景做，不擋進房）
@@ -2148,7 +2148,7 @@ const Push = {
    * ⚠️ 瀏覽器那邊整個不見了（被 iOS 撤銷）而權限還在的話，直接重訂。
    *    permission 已經是 granted 時 subscribe() 不需要使用者手勢 ——
    *    不重訂的話使用者只會一直看到「開關又自己關掉了」。 */
-  /* save：開始對帳那一輪的寫入函式（v62.35，對帳移到背景後，途中換房也不會寫進別間）。
+  /* save：開始對帳那一輪的寫入函式（v62.37，對帳移到背景後，途中換房也不會寫進別間）。
      live：這一輪還在不在；不在了就不動 S.pushRec。 */
   async reconcile(rec, save = S.savePush, live = () => true) {
     if (!this.supported()) return "gone";
@@ -5647,7 +5647,7 @@ async function enterChat() {
       const v = snap.val();
       if (typeof v === "string") S.entryReadKey = v;
     } catch (_) {
-      /* v62.35：讀不到（逾時、離線）就退回本機那一筆，分隔線至少有個位置 */
+      /* v62.37：讀不到（逾時、離線）就退回本機那一筆，分隔線至少有個位置 */
       S.entryReadKey = ReadMark.load(S.roomId);
     }
     if (myGen !== S.gen) return;
@@ -5836,7 +5836,7 @@ async function enterChat() {
   bindPetGroupSync(f, S.roomId, S.clientId, S.subs);
 
   /* 球雨：左上角「在線上」連點 3 下。只同步開始時間和提早結束，球的物理各端自己算。 */
-  /* v62.35：rain.js 改成背景載入，不再擋住後面的訂閱。載完時若已經離開這一輪就不掛
+  /* v62.37：rain.js 改成背景載入，不再擋住後面的訂閱。載完時若已經離開這一輪就不掛
      （以前載入期間離房，訂閱會被推進下一輪已經換掉的陣列，變成解不掉的孤兒）。 */
   const setupRain = () => {
     if (myGen !== S.gen || !window.BallRain) return;
@@ -5955,8 +5955,35 @@ async function enterChat() {
        ⚠️ 掛在裝置代號底下：換裝置時用設定面板的移轉碼把代號帶過去就接得上。
        ⚠️ 只在「這一輪真的產生新標記」時才寫，所以進房通常是 0 次寫入。 */
     const markRef = ref(db, `${base}/hm/${me}`);
+    const cleanMarks = (arr) => (Array.isArray(arr) ? arr : [])
+      .map((m) => ({ a: String((m && m.a) || ""), n: Number(m && m.n) || 0 }));
+    /* v62.37：雲端那份有沒有真的讀到。讀取逾時或失敗時 S.marks 只是空的起點，
+       不是雲端的內容 —— 這時候若直接 set，會用「只有這一輪新標記」的清單把雲端的歷史整顆蓋掉，救不回來。
+       所以讀不到的話，寫之前先補讀一次並合併；補讀也失敗，這一輪就不寫（標記留在畫面上，下次進房再存）。
+       讀到了但內容是空的、或解不開（換過密碼），照舊可以寫。 */
+    let marksLoaded = false;
+    const readCloudMarks = async () => {
+      const snap = await withTimeout(get(markRef), ENTER_STEP_MS);
+      const v = snap.val();
+      if (!v || !v.c || !v.iv) return [];
+      try {
+        const body = await unseal(S.key, v);
+        return cleanMarks(body && body.v).filter((m) => m.n > 0);
+      } catch (_) { return []; }               // 解不開：舊內容已經用不到，視同空的
+    };
     S.saveMarks = async (listRaw) => {
-      const list = (listRaw || []).map((m) => ({ a: String(m.a || ""), n: Number(m.n) || 0 }));
+      let list = cleanMarks(listRaw);
+      if (!marksLoaded) {
+        let cloud;
+        try { cloud = await readCloudMarks(); }
+        catch (_) { return; }                  // 還是讀不到：不寫，免得蓋掉雲端的歷史
+        if (myGen !== S.gen) return;
+        const byAnchor = new Map(cloud.map((m) => [m.a, m]));
+        for (const m of list) byAnchor.set(m.a, m);          // 這一輪的新資料優先
+        list = [...byAnchor.values()].slice(-Heart.MAX_MARKS);
+        S.marks = list.filter((m) => m.n > 0);
+        marksLoaded = true;
+      }
       await set(markRef, await seal(S.key, { v: list }));
     };
     S.dropMarks = () => remove(markRef);
@@ -5967,6 +5994,7 @@ async function enterChat() {
       const snap = await withTimeout(get(markRef), ENTER_STEP_MS);
       const v = snap.val();
       if (myGen !== S.gen) return;
+      marksLoaded = true;                      // 讀到了（就算是空的）
       if (v && v.c && v.iv) {
         const body = await unseal(S.key, v);
         if (myGen !== S.gen) return;
@@ -5978,7 +6006,8 @@ async function enterChat() {
         }
       }
     } catch (_) {
-      /* 解不開（換過密碼）或讀不到 —— 標記只是裝飾，不值得為它擋住進房。 */
+      /* 解不開（換過密碼）或讀不到 —— 標記只是裝飾，不值得為它擋住進房。
+         讀不到時 marksLoaded 仍是 false，saveMarks 會先補讀合併，不會蓋掉雲端（v62.37）。 */
     }
 
     S.subs.push(onValue(heartRef, (snap) => {
@@ -6107,7 +6136,7 @@ async function enterChat() {
           v52 起「只開上線通知」是合法狀態（rec 在、nm 是 false）——
           用 S.pushOn 當條件的話，那種裝置的位址就永遠不會對帳，
           iOS 換掉位址之後上線通知會安靜地永遠收不到。 */
-    /* v62.35：對帳移到背景，不再擋住進房（裡面有 serviceWorker.ready，沒註冊時永遠不會完成）。
+    /* v62.37：對帳移到背景，不再擋住進房（裡面有 serviceWorker.ready，沒註冊時永遠不會完成）。
        ⚠️ 逾時一律算 "unknown"，絕不走到下面刪訂閱那條路。
        ⚠️ 送出函式在開始時就記下來，對帳途中換了房也只會寫回這一間。 */
     if (rec) {
@@ -6571,7 +6600,7 @@ async function serverOffset(f) {
   } catch (_) { return 0; }
 }
 
-/* deadline（v62.35）：總時間上限。時間到就不再開新的一輪，每一步也最多等到 deadline；
+/* deadline（v62.37）：總時間上限。時間到就不再開新的一輪，每一步也最多等到 deadline；
    刪除條件不變（伺服器時間的 cutoff，在校時之後才算）。沒刪完的下次有人進房再刪。 */
 async function pruneStale(f, mPath, cutoff, deadline = Infinity) {
   const { db, ref, get, update, query, orderByChild, endAt, limitToFirst } = f;
