@@ -57,3 +57,24 @@ assert.equal(tiltOnChatTap(false, true), true);
 const tiltSrc = fs.readFileSync(new URL("../tilt.js", import.meta.url), "utf8");
 assert.match(tiltSrc, /addEventListener\("click", onChatTap\)/);
 assert.doesNotMatch(tiltSrc, /preventDefault|stopPropagation/);
+
+/* v62.26：體感關閉。角度永遠 0、不聽 deviceorientation、iOS 不跳權限詢問。 */
+{
+  const mod = await import("../tilt.js");
+  assert.equal(mod.TILT_ENABLED, false);
+  let asked = 0, listened = 0;
+  globalThis.DeviceOrientationEvent = { requestPermission: () => { asked += 1; return Promise.resolve("granted"); } };
+  globalThis.window = { addEventListener: () => { listened += 1; }, removeEventListener: () => {} };
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  mod.tiltAcquire();
+  assert.equal(await mod.tiltAsk(), false);
+  assert.equal(asked, 0);
+  assert.equal(listened, 0);
+  assert.equal(mod.tiltAngle(), 0);
+  mod.tiltRelease();
+  assert.match(tiltSrc, /TILT_ENABLED && typeof DeviceOrientationEvent/);
+  delete globalThis.DeviceOrientationEvent; delete globalThis.window;
+  delete globalThis.requestAnimationFrame; delete globalThis.cancelAnimationFrame;
+}
+console.log("test-tilt ok");

@@ -1,5 +1,8 @@
 /* 手機左右傾斜。沒有感應器、或使用者拒絕時，角度維持 0，球跟以前一樣只受垂直重力。 */
 
+/* v62.26 站長要求關閉體感：不聽感應器、iOS 不跳權限詢問，角度永遠 0。要恢復改成 true。 */
+export const TILT_ENABLED = false;
+
 export const TILT_DEAD = 4 * Math.PI / 180;
 export const TILT_MAX = Math.PI / 2;
 export const TILT_SMOOTH = 9;
@@ -57,7 +60,7 @@ let askPromise = null;
 let raf = 0;
 let last = 0;
 
-export function tiltAngle() { return tilt; }
+export function tiltAngle() { return TILT_ENABLED ? tilt : 0; }
 
 function onOrient(e) {
   if (!e || typeof e.gamma !== "number" || Number.isNaN(e.gamma)) return;
@@ -84,6 +87,7 @@ function pause() {
 }
 
 function ensure() {
+  if (!TILT_ENABLED) return;
   if (users <= 0 || denied) return;
   if (typeof document !== "undefined" && document.hidden) return;
   if (typeof window === "undefined" || typeof DeviceOrientationEvent === "undefined") return;
@@ -117,6 +121,7 @@ export function tiltOnChatTap(chatHidden, needsPermission) {
 
 /* 必須在使用者點擊當下呼叫。拒絕或失敗只記一次，之後不再問。 */
 export function tiltAsk() {
+  if (!TILT_ENABLED) return Promise.resolve(false);
   if (denied) return Promise.resolve(false);
   if (permitted) { ensure(); return Promise.resolve(true); }
   if (typeof DeviceOrientationEvent === "undefined") return Promise.resolve(false);
@@ -145,7 +150,7 @@ if (typeof document !== "undefined") {
     else ensure();
   });
   /* iOS 要在使用者手勢裡問。用冒泡階段，讓這一下原本的點擊先跑完再問，不攔截、不延遲。 */
-  if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+  if (TILT_ENABLED && typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
     const onChatTap = () => {
       const chat = document.getElementById("chat");
       if (!tiltOnChatTap(!chat || chat.hidden, true)) return;
