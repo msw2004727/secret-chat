@@ -32,7 +32,7 @@ const CFG = window.CONFIG;
      ‧ sw.js 的 VERSION（"sc-" + 版號）
    儀表板上方會把三者印出來比對 —— 只要對不起來，就代表這台裝置
    還跑著舊的那一份，不是程式有問題。 */
-const APP_VERSION = "v62.28";
+const APP_VERSION = "v62.30";
 /* 網址一進來就被收進 __sq。模擬器參數要在那之前抄下來，而且只在本機生效。 */
 const LOCAL_PREVIEW = (() => {
   try {
@@ -4505,6 +4505,28 @@ function upCancelAll() {
   for (const t of UpTasks) { try { t.cancel(); } catch (_) {} }
   UpTasks.clear();
 }
+/* v62.30：進度列是共用的。兩批同時上傳時，先傳完的那批不可以把進度列收掉，
+   要等最後一批結束才收。離房時 upBarReset 歸零。 */
+let upBarN = 0;
+function upBarOpen() { upBarN++; const b = $("upBar"); if (b) b.hidden = false; }
+function upBarDone() {
+  upBarN = Math.max(0, upBarN - 1);
+  if (upBarN) return;
+  const fill = $("upFill");
+  if (fill) fill.style.width = "100%";
+  setTimeout(() => {
+    if (upBarN) return;                  // 這 260ms 內又開始了新的一批
+    const b = $("upBar"), f = $("upFill");
+    if (b) b.hidden = true;
+    if (f) f.style.width = "0%";
+  }, 260);
+}
+function upBarReset() {
+  upBarN = 0;
+  const b = $("upBar"), f = $("upFill");
+  if (b) b.hidden = true;
+  if (f) f.style.width = "0%";
+}
 async function upPut(f, up, path, cipher, onProgress) {
   const ref = f.st.ref(f.storage, path);
   /* contentType 一律 application/octet-stream —— 密文沒有 MIME 可言，
@@ -4881,8 +4903,8 @@ async function sendPhotos(files) {
   if (!imgs.length) { toast("只能傳圖片"); return; }
 
   const up = upCtx();
-  const bar = $("upBar"), fill = $("upFill"), label = $("upText");
-  if (bar) bar.hidden = false;
+  const fill = $("upFill"), label = $("upText");
+  upBarOpen();
 
   for (let i = 0; i < imgs.length; i++) {
     if (upStale(up)) return;               // 已經離開這一輪：後面幾張都不處理
@@ -4917,8 +4939,7 @@ async function sendPhotos(files) {
     }
   }
 
-  if (fill) fill.style.width = "100%";
-  setTimeout(() => { if (bar) { bar.hidden = true; if (fill) fill.style.width = "0%"; } }, 260);
+  upBarDone();
 }
 
 
@@ -4944,8 +4965,8 @@ async function sendVideo(file) {
   }
 
   const up = upCtx();
-  const bar = $("upBar"), fill = $("upFill"), label = $("upText");
-  if (bar) bar.hidden = false;
+  const fill = $("upFill"), label = $("upText");
+  upBarOpen();
   if (label) label.textContent = "讀取影片…";
   if (fill) fill.style.width = "4%";
 
@@ -4982,8 +5003,7 @@ async function sendVideo(file) {
     }
   }
 
-  if (fill) fill.style.width = "100%";
-  setTimeout(() => { if (bar) { bar.hidden = true; if (fill) fill.style.width = "0%"; } }, 260);
+  upBarDone();
 }
 
 
@@ -9463,7 +9483,12 @@ function bindChatUI() {
       /* v62.27：已經離房（切 App 退回首頁）就安靜放掉：不在首頁跳提示，也不把字塞回已收起的輸入框 */
       if (gen !== S.gen) return;
       console.error(err); toast("送出失敗，請檢查網路");
-      input.value = text; autoGrow(); setReply(reply);
+      /* v62.30：await 可能懸很久，這段時間使用者可能又打了新字 —— 不可以蓋掉。
+         沒送出的那則放回前面，新打的接在後面；回覆對象只在現在沒有時才還原。 */
+      const now = input.value;
+      input.value = now.trim() ? `${text}\n${now}` : text;
+      autoGrow();
+      if (!S.replyTo) setReply(reply);
     }
   };
 
@@ -9600,13 +9625,16 @@ function bindChatUI() {
     const files = FilePicker.take(e.target).slice(0, 12);
     e.target.value = "";
     if (!files.length) return;
+    const gen = S.gen;                   // v62.30：途中離房（退回偽裝首頁）就不再跳提示、不重畫面板
     toast("處理中…");
     for (const f of files) {
       try { await Stickers.put(await compressImage(f)); }
-      catch (err) { console.error(err); toast("有一張圖片讀不到"); }
+      catch (err) { console.error(err); if (gen === S.gen) toast("有一張圖片讀不到"); }
     }
+    if (gen !== S.gen) return;
     // 新增的一定是進「其他」，就直接切過去讓人看到它真的加進來了
     await renderStickerGrid("mine");
+    if (gen !== S.gen) return;
     toast(`已加入 ${files.length} 張貼圖`);
   });
 
@@ -10625,11 +10653,16 @@ async function sendSticker(dataUrl, after) {
   if (!dataUrl) return;
   if (!S.send) { toast("還在連線中，請稍候一下"); return; }
   const r = S.replyTo; setReply(null);
+  const gen = S.gen;
   try {
     await S.send(withNick(withReply(withBurn({ k: "st", d: dataUrl }), r)));
+    if (gen !== S.gen) return;           // v62.30：已離房，不動面板
     if (after) after();
     $("stickerPanel").hidden = true;
-  } catch (err) { console.error(err); toast("貼圖送出失敗"); }
+  } catch (err) {
+    if (gen !== S.gen) return;           // v62.30：已離房，偽裝首頁不跳提示
+    console.error(err); toast("貼圖送出失敗");
+  }
 }
 
 /* 「其他」那一頁的格子：可以刪、長按進入刪除模式 */
@@ -10752,7 +10785,7 @@ function leaveChat() {
   S.bubbleWindow = null;
   S.gen++;                                   // 雙保險：即使有殘留 callback 也不會再作用
   upCancelAll();                             // v62.27：進行中的照片／影片上傳一起取消，不會送進下一間房
-  { const ub = $("upBar"), uf = $("upFill"); if (ub) ub.hidden = true; if (uf) uf.style.width = "0%"; }
+  upBarReset();
   S.games?.close();
 
   // 2. 收掉所有浮層
@@ -10878,7 +10911,7 @@ function leaveChat() {
   resumeIdle();
 
   try { Shatter.stop(); } catch (_) {}
-  resetList();                               // 內含 S.gen++，讓飛行中的工作全部作廢
+  resetList();                               // 只動 epoch（gen 在第 1 步已經 +1），讓還在飛的解密／載入結果作廢
   applyScheme(false);                        // 回到偽裝首頁一定要換回 light，否則系統元件是深色會很怪
   $("chat").hidden = true;
   $("gate").hidden = false;
