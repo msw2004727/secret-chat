@@ -8707,6 +8707,11 @@ const Burn = {
     if (!this.usable() || !isBurn(m) || isMine(m)) return;
     if (typeof IntersectionObserver !== "function") return;   // 太舊的瀏覽器就不燒，不要壞掉
     const prev = this.leftK.get(m.k);
+    /* 同一則訊息的舊泡泡（renderAll 換掉的那顆）直接收掉，不等 sweep 寬限期：
+       新泡泡都來了，舊的那顆確定不會再接回畫面。 */
+    for (const other of [...this.left.keys()]) {
+      if (other !== bub && other.dataset?.burnKey === m.k) this.forget(other);
+    }
     this.left.set(bub, prev ?? burnSecondsFor(m));
     this.born.set(bub, Date.now());
     bub.dataset.burnKey = m.k;
