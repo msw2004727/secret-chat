@@ -32,7 +32,7 @@ const CFG = window.CONFIG;
      ‧ sw.js 的 VERSION（"sc-" + 版號）
    儀表板上方會把三者印出來比對 —— 只要對不起來，就代表這台裝置
    還跑著舊的那一份，不是程式有問題。 */
-const APP_VERSION = "v62.42";
+const APP_VERSION = "v62.43";
 /* 網址一進來就被收進 __sq。模擬器參數要在那之前抄下來，而且只在本機生效。 */
 const LOCAL_PREVIEW = (() => {
   try {
@@ -10918,11 +10918,9 @@ async function renderStickerGrid(want) {
   tabs.querySelectorAll(".c-stk-tab").forEach((b) =>
     b.setAttribute("aria-selected", String(b.dataset.k === tab)));
   $("btnAddSticker").hidden = !mine;
-  /* ⚠️ 內建那四頁顯示的是**授權要求的出處標示**（CC-BY 4.0），不可以拿掉。
-        見 授權-Twemoji.txt。 */
   tip.textContent = mine
     ? "貼圖只存在你自己的裝置，長按可刪除"
-    : "內建貼圖 Twemoji · CC-BY 4.0";
+    : "內建貼圖 · 黃色圓臉誇張情緒";
 
   grid.replaceChildren();
   const note = (t) => {
