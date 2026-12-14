@@ -127,6 +127,33 @@ for (const [name, env] of [["背景", { docHidden: true }], ["遮罩", { veil: t
   assert.equal(t.B.awake(), true);
 }
 
+// v62.41：watch() 當下泡泡還沒接上畫面（rowEl 先建泡泡、掛倒數，之後才 append）。
+// sweep 不可以在寬限期內把這種新泡泡 forget/unobserve —— 舊碼會，結果火焰與
+// 起始秒數都在，但觀察器永遠不回報「看得到」，倒數卡住不動、訊息不燒。
+{
+  const t = setup();
+  const b = { dataset: {}, isConnected: false, querySelector: () => ({ textContent: "" }) };
+  t.B.watch(b, { k: "m-fresh" });
+  t.tick(1500);
+  t.B.pump();                       // 觸發 sweep（節流 1 秒已過）
+  assert.equal(t.B.left.has(b), true, "剛掛上的泡泡還沒接上畫面，不可以被 sweep 清掉");
+  assert.equal(t.observed.has(b), true, "剛掛上的泡泡不可以被 unobserve");
+  b.isConnected = true;             // appendMsg 把整列接上畫面
+  t.fire([entry(b, 100, 500, 100)]);
+  for (let n = 0; n < 40; n++) t.B.round();   // 10 秒 → 燒掉
+  assert.deepEqual(t.deleted, ["m-fresh"], "接上畫面後倒數要能跑完並燒掉");
+}
+// 對照：寬限期過了還沒接上畫面的節點，照樣被 sweep 清掉（renderAll 換掉的舊泡泡）
+{
+  const t = setup();
+  const b = { dataset: {}, isConnected: false, querySelector: () => ({ textContent: "" }) };
+  t.B.watch(b, { k: "m-stale" });
+  t.tick(4000);
+  t.B.pump();
+  assert.equal(t.B.left.has(b), false, "寬限期過後沒接上畫面的舊節點要清掉");
+  assert.equal(t.observed.has(b), false, "舊節點不再被觀察");
+}
+
 // 不燒的三個條件仍在
 assert.match(src.slice(i, j), /return !document\.hidden && \$\("veil"\)\?\.hidden !== false && \$\("chat"\)\?\.hidden === false;/);
 
