@@ -9,7 +9,7 @@
 <meta name="robots" content="noindex,nofollow,noarchive">
 <!-- 網頁外殼的版號。app.js 會拿它跟自己的版號比對，
      不一樣就代表瀏覽器還留著舊的那一份（改了沒生效的頭號原因）。 -->
-<meta name="sc-shell" content="v62.42">
+<meta name="sc-shell" content="v62.43">
 <title>Google</title>
 
 <!-- 分頁圖示 -->
@@ -867,8 +867,7 @@
       <button class="c-mini" id="btnCloseStickers">收合</button>
     </div>
     <div class="c-sticker-grid" id="stickerGrid"></div>
-    <!-- ⚠️ 這一行的文字會跟著分頁換。停在內建那四頁時顯示的是**授權要求的出處標示**，
-         不可以拿掉（見 授權-Twemoji.txt）。 -->
+    <!-- 這一行的文字會跟著分頁換（app.js 的 renderStickerGrid）。 -->
     <p class="c-stickers-tip" id="stkTip">貼圖只存在你自己的裝置，長按可刪除</p>
   </div>
 
