@@ -32,7 +32,7 @@ const CFG = window.CONFIG;
      ‧ sw.js 的 VERSION（"sc-" + 版號）
    儀表板上方會把三者印出來比對 —— 只要對不起來，就代表這台裝置
    還跑著舊的那一份，不是程式有問題。 */
-const APP_VERSION = "v62.40";
+const APP_VERSION = "v62.41";
 /* 網址一進來就被收進 __sq。模擬器參數要在那之前抄下來，而且只在本機生效。 */
 const LOCAL_PREVIEW = (() => {
   try {
@@ -8666,6 +8666,7 @@ const Burn = {
   /* v62.31：剩餘秒數另外用「訊息鍵」記一份。renderAll() 整串重畫時泡泡節點會換新，
      以前用節點當鍵，新節點又從滿秒數倒數 —— 燒掉一則反而讓其他則延後。 */
   leftK: new Map(),   // 訊息鍵 → 還剩幾秒
+  born: new Map(),    // 泡泡節點 → watch() 的時間（sweep 的寬限期用，見 sweep）
   swept: 0,
   timer: null,
 
@@ -8706,7 +8707,13 @@ const Burn = {
     if (!this.usable() || !isBurn(m) || isMine(m)) return;
     if (typeof IntersectionObserver !== "function") return;   // 太舊的瀏覽器就不燒，不要壞掉
     const prev = this.leftK.get(m.k);
+    /* 同一則訊息的舊泡泡（renderAll 換掉的那顆）直接收掉，不等 sweep 寬限期：
+       新泡泡都來了，舊的那顆確定不會再接回畫面。 */
+    for (const other of [...this.left.keys()]) {
+      if (other !== bub && other.dataset?.burnKey === m.k) this.forget(other);
+    }
     this.left.set(bub, prev ?? burnSecondsFor(m));
+    this.born.set(bub, Date.now());
     bub.dataset.burnKey = m.k;
     this.paintOne(bub);
     if (!this.io) {
@@ -8732,12 +8739,20 @@ const Burn = {
   },
 
   /* 已經脫離畫面（renderAll 換掉）的舊節點，不在 vis 裡的話 round() 掃不到，會一直留在 left 與觀察器裡。
-     最多每秒掃一次。 */
+     最多每秒掃一次。
+     ⚠️⚠️ 剛 watch() 的泡泡本來就還沒接上畫面：rowEl() 先建泡泡、掛倒數，
+        之後 appendMsg()／renderAll() 才把整列 append 進去。所以 sweep 不可以
+        一看到 isConnected === false 就 forget —— 那會在泡泡接上畫面之前先把
+        它 unobserve，觀察器永遠不會回報「看得到」，倒數就卡在起始秒數不動
+        （火焰與數字都在，就是不倒數、不燒）。給新泡泡 3 秒寬限期，
+        真的被換掉的舊節點寬限期過後照樣清掉。 */
   sweep() {
     const now = Date.now();
     if (now - this.swept < 1000) return;
     this.swept = now;
-    for (const bub of [...this.left.keys()]) if (!bub.isConnected) this.forget(bub);
+    for (const bub of [...this.left.keys()]) {
+      if (!bub.isConnected && now - (this.born.get(bub) ?? 0) > 3000) this.forget(bub);
+    }
   },
 
   pump() {
@@ -8781,6 +8796,7 @@ const Burn = {
   forget(bub) {
     this.vis.delete(bub);
     this.left.delete(bub);
+    this.born.delete(bub);
     try { this.io?.unobserve(bub); } catch (_) {}
   },
 
@@ -8800,6 +8816,7 @@ const Burn = {
     this.vis.clear();
     this.left.clear();
     this.leftK.clear();
+    this.born.clear();
     this.swept = 0;
     this.on = true;
   },
