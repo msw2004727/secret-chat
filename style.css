@@ -2504,6 +2504,17 @@ html[data-theme="dark"] #chat {
         只有輸入框本身留上下捲，打長訊息時還能捲。 */
   touch-action: none;
 }
+/* 手機鍵盤彈出時給輸入列多留底部緩衝，避免輸入框與按鈕緊貼螢幕鍵盤邊緣造成誤觸。 */
+@media (max-width: 759px) {
+  html.kb-open .c-input {
+    padding-bottom: max(20px, calc(12px + env(safe-area-inset-bottom)));
+  }
+}
+@media (max-width: 759px) and (pointer: coarse) {
+  .c-input:focus-within {
+    padding-bottom: max(20px, calc(12px + env(safe-area-inset-bottom)));
+  }
+}
 .c-text {
   touch-action: pan-y;
   flex: 1 1 auto; min-width: 0;
