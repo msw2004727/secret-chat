@@ -2,9 +2,10 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 import { webkit, devices } from 'playwright';
 
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml' };
 
 const server = http.createServer((req, res) => {
@@ -92,7 +93,11 @@ try {
   await showPlus();
   await tapOpens('#plusPhoto', 'photoInput');
   await showPlus();
+  await tapOpens('#plusCamPhoto', 'cameraPhotoInput');
+  await showPlus();
   await tapOpens('#plusVideo', 'videoInput');
+  await showPlus();
+  await tapOpens('#plusCamVideo', 'cameraVideoInput');
   await showSticker();
   await tapOpens('#btnAddSticker', 'fileInput');
   await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 700)));
@@ -111,13 +116,17 @@ try {
   await showPlus();
   await tapOpens('#plusPhoto', 'photoInput');
   await showPlus();
+  await tapOpens('#plusCamPhoto', 'cameraPhotoInput');
+  await showPlus();
   await tapOpens('#plusVideo', 'videoInput');
+  await showPlus();
+  await tapOpens('#plusCamVideo', 'cameraVideoInput');
 
   await page.evaluate(() => {
     window.__vvSet({ offsetLeft: 0, offsetTop: 0, width: 390, height: 664 });
     document.querySelector('#msgInput').focus();
     const shift = () => window.__vvSet({ offsetLeft: 36, offsetTop: 24, width: 354, height: 320 });
-    for (const id of ['photoInput', 'videoInput', 'fileInput']) {
+    for (const id of ['photoInput', 'cameraPhotoInput', 'videoInput', 'cameraVideoInput', 'fileInput']) {
       document.querySelector('#' + id).addEventListener('pointerdown', shift, true);
     }
   });

@@ -32,7 +32,7 @@ const CFG = window.CONFIG;
      ‧ sw.js 的 VERSION（"sc-" + 版號）
    儀表板上方會把三者印出來比對 —— 只要對不起來，就代表這台裝置
    還跑著舊的那一份，不是程式有問題。 */
-const APP_VERSION = "v62.44";
+const APP_VERSION = "v62.45";
 /* 網址一進來就被收進 __sq。模擬器參數要在那之前抄下來，而且只在本機生效。 */
 const LOCAL_PREVIEW = (() => {
   try {
@@ -626,8 +626,14 @@ const Media = {
 // 背景畫面仍用密碼遮罩保護。逾時或離房後選到的檔案不再送出。
 const FilePicker = {
   pending: null,
+  ttl(id) {
+    if (id === "cameraVideoInput" || id === "videoInput") {
+      return Math.max(120000, ((CFG.videoMaxSeconds || 900) * 1000) + 120000);
+    }
+    return 120000;
+  },
   active() {
-    return !!(this.pending && Date.now() - this.pending.at < 120000 &&
+    return !!(this.pending && Date.now() - this.pending.at < this.ttl(this.pending.id) &&
       this.pending.key === S.key && !$("chat").hidden);
   },
   open(id) {
@@ -4778,7 +4784,7 @@ async function probeVideo(file) {
           只探到「比上限再長一點」：夠判太長，也不必解完整支。 */
     if (!(dur > 0)) {
       /* 比「太長」那條線再多一點。探得到就代表超過上限；探不到就用實際停下來的位置。 */
-      const probeAt = (CFG.videoMaxSeconds || 30) + 1;
+      const probeAt = (CFG.videoMaxSeconds || 900) + 1;
       try {
         v.currentTime = probeAt;
         await wait("seeked", ios ? 1200 : 2000);
@@ -4864,7 +4870,7 @@ async function buildVideo(file, onProgress, up = upCtx()) {
   const info = await probeVideo(file);
   upCheck(up);
 
-  const maxSec = CFG.videoMaxSeconds || 30;
+  const maxSec = CFG.videoMaxSeconds || 900;
   if (info.dur > maxSec + 0.5) {
     throw Object.assign(new Error("sc/too-long"), { scDur: info.dur });
   }
@@ -4997,7 +5003,9 @@ async function sendVideo(file) {
     console.error(err);
     const msg = String(err && err.message || "");
     if (msg === "sc/too-long") {
-      toast(`這支 ${fmtDur(err.scDur)}，超過 ${CFG.videoMaxSeconds || 30} 秒上限 · 請先在相簿裡剪短`, 6000);
+      const maxSec = CFG.videoMaxSeconds || 900;
+      const maxTxt = maxSec >= 60 && maxSec % 60 === 0 ? `${maxSec / 60} 分鐘` : `${maxSec} 秒`;
+      toast(`這支 ${fmtDur(err.scDur)}，超過 ${maxTxt}上限 · 請先在相簿裡剪短`, 6000);
     } else if (msg === "sc/too-big") {
       toast(`這支 ${fmtBytes(err.scSize)}，超過 ${capMB} MB 上限 · 請先在相簿裡剪短`, 6000);
     } else if (msg === "sc/video-unreadable" || msg === "sc/video-timeout") {
@@ -9918,8 +9926,13 @@ function bindChatUI() {
   S.closePlus = closePlus;
 
   // 影片的上限直接從 config 讀出來寫進選單，不要在 HTML 裡寫死第二份數字
+  const maxVideoSec = CFG.videoMaxSeconds || 900;
+  const maxVideoTxt = maxVideoSec >= 60 && maxVideoSec % 60 === 0 ? `${maxVideoSec / 60} 分鐘` : `${maxVideoSec} 秒`;
+  const videoCapText = `最長 ${maxVideoTxt} · ${CFG.videoMaxUploadMB || 50} MB 以內`;
   const vsub = $("plusVideoSub");
-  if (vsub) vsub.textContent = `最長 ${CFG.videoMaxSeconds || 30} 秒 · ${CFG.videoMaxUploadMB || 50} MB 以內`;
+  if (vsub) vsub.textContent = videoCapText;
+  const cvsub = $("plusCamVideoSub");
+  if (cvsub) cvsub.textContent = videoCapText;
 
   /* ⚠️ 只擋「＋」這一顆。圖片／影片是透明檔案欄，手指直接點到它才開得了相簿，
         在那裡 preventDefault 會把 iPhone 的選檔手勢吃掉。 */
@@ -9956,22 +9969,28 @@ function bindChatUI() {
     inputEl.addEventListener("click", arm);
   };
   armFile("photoInput");
+  armFile("cameraPhotoInput");
   armFile("videoInput");
+  armFile("cameraVideoInput");
   armFile("fileInput");
-  for (const id of ["photoInput", "videoInput", "fileInput"]) {
+  for (const id of ["photoInput", "cameraPhotoInput", "videoInput", "cameraVideoInput", "fileInput"]) {
     $(id)?.addEventListener("cancel", () => { FilePicker.pending = null; });
   }
 
-  $("photoInput")?.addEventListener("change", async (e) => {
-    closePlus();
-    const files = FilePicker.take(e.target);
-    if (files.length) await sendPhotos(files);
-  });
-  $("videoInput")?.addEventListener("change", async (e) => {
-    closePlus();
-    const file = FilePicker.take(e.target)[0];
-    if (file) await sendVideo(file);
-  });
+  for (const id of ["photoInput", "cameraPhotoInput"]) {
+    $(id)?.addEventListener("change", async (e) => {
+      closePlus();
+      const files = FilePicker.take(e.target);
+      if (files.length) await sendPhotos(files);
+    });
+  }
+  for (const id of ["videoInput", "cameraVideoInput"]) {
+    $(id)?.addEventListener("change", async (e) => {
+      closePlus();
+      const file = FilePicker.take(e.target)[0];
+      if (file) await sendVideo(file);
+    });
+  }
 
   bindMsgMenu();
   /* 鯊魚在訊息後面。丟飼料那一下不算緊急退出，不然連點兩下餵魚會被彈回首頁。 */
