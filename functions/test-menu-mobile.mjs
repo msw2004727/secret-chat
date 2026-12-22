@@ -161,6 +161,33 @@ try {
   });
   assert.ok(Math.abs(parseFloat(full) - 664 * 0.6) < 0.5, 'settings max-height with the keyboard closed: ' + full);
 
+  // 窄螢幕（含 360px 安卓與 390px 手機）：在線狀態鎖在與齒輪同一列，不換到第二行也不撐高標題列
+  for (const w of [390, 360]) {
+    await page.setViewportSize({ width: w, height: 740 });
+    await page.evaluate((vw) => window.__vvSet({ width: vw, height: 740 }), w);
+    for (const label of ['在線上', '不在線', '醞釀好久終於開口中']) {
+      const row = await page.evaluate((text) => {
+        const peer = document.getElementById('peerText');
+        peer.textContent = text;
+        const bar = document.querySelector('#chat .c-bar').getBoundingClientRect();
+        const title = document.querySelector('#chat .c-title').getBoundingClientRect();
+        const gear = document.getElementById('btnSettings').getBoundingClientRect();
+        return {
+          barH: bar.height,
+          titleMid: title.top + title.height / 2,
+          gearMid: gear.top + gear.height / 2,
+          titleBottom: title.bottom,
+          barBottom: bar.bottom,
+          titleRight: title.right,
+          gearLeft: gear.left,
+        };
+      }, label);
+      assert.ok(Math.abs(row.barH - 54) <= 1, `header grew at ${w}px (${label}): ${JSON.stringify(row)}`);
+      assert.ok(Math.abs(row.titleMid - row.gearMid) <= 2, `status wrapped off gear row at ${w}px (${label}): ${JSON.stringify(row)}`);
+      assert.ok(row.titleBottom <= row.barBottom + 1, `status overflowed header at ${w}px (${label}): ${JSON.stringify(row)}`);
+    }
+  }
+
   assert.equal(errors.length, 0, errors.join('\n'));
   console.log('PASS: with the keyboard open the menu scrolls to clear-chat and settings / sticker / album panels keep the input bar on screen; clear-chat and note delete ignore a double tap.');
 } finally {

@@ -15,6 +15,7 @@ html {
   /* 只留上下滑。左右滑和雙指／雙擊放大都不交給瀏覽器。 */
   touch-action: pan-y;
   -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -507,7 +508,7 @@ html[data-theme="dark"] .update-banner {
 
 .c-title {
   flex: 1 1 auto; min-width: 0;
-  display: flex; align-items: center; gap: 7px;
+  display: flex; align-items: center; flex-wrap: nowrap; gap: 7px;
   font-size: 13px; color: var(--txt-dim);
   padding-left: 4px;
   /* 省略號做在 #peerText。這裡若 overflow:hidden，換句時的 5px 位移會被裁掉。 */
@@ -518,45 +519,10 @@ html[data-theme="dark"] .update-banner {
   -webkit-tap-highlight-color: transparent;
 }
 .c-title.no-dot .c-dot { display: none; }
+/* 窄螢幕（含安卓手機 360–390px）維持與齒輪同列、標題列固定 54px，不另開第二行。
+   字太長由 #peerText 的 ellipsis 截斷，打字狀態則由 app.js 依可用寬度自動換短詞。 */
 @media (max-width: 390px) {
   .c-title { font-size: 12px; gap: 5px; }
-}
-/* 窄螢幕左欄只剩幾十 px，狀態字會被切到看不懂。
-   整句改放到標題列第二行，橫向用滿，定位組仍留在原本那 54px 的正中間。
-   第二行高度寫死，打字開始或停止都不會把標題列撐高或縮回。 */
-@media (max-width: 390px) {
-  #chat { --c-bar-extra: 22px; }
-  #chat .c-bar {
-    height: calc(54px + var(--c-bar-extra) + env(safe-area-inset-top));
-    align-items: start;
-  }
-  #chat .c-bar-side,
-  #chat .c-pair {
-    align-self: start;
-    height: 54px;
-  }
-  #chat .c-bar-side.is-left {
-    position: static;
-    overflow: visible;
-  }
-  #chat .c-title {
-    position: absolute;
-    left: 8px;
-    right: 8px;
-    top: calc(54px + env(safe-area-inset-top));
-    height: 22px;
-    min-height: 22px;
-    margin: 0;
-    padding-left: 4px;
-    box-sizing: border-box;
-    z-index: 4;
-  }
-  #chat .c-callcap {
-    top: calc(62px + var(--c-bar-extra) + env(safe-area-inset-top));
-  }
-  .update-banner {
-    top: calc(84px + env(safe-area-inset-top));
-  }
 }
 .c-dot {
   width: 7px; height: 7px; border-radius: 50%;
@@ -571,6 +537,7 @@ html[data-theme="dark"] .update-banner {
   height: 54px;
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 2px;
   min-width: 0;
   z-index: 3;
