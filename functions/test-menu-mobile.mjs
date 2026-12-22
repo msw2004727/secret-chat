@@ -119,6 +119,20 @@ try {
   await page.evaluate((h) => window.__vvSet({ height: h }), KB);
   await page.waitForFunction((h) => getComputedStyle(document.documentElement).getPropertyValue('--app-h').trim() === h + 'px', KB);
 
+  // 鍵盤彈出時，輸入框底部與鍵盤上緣保有至少 20px 緩衝，且整條輸入列仍在看得到的範圍內
+  const kbGap = await page.evaluate(() => {
+    const bar = document.getElementById('sendForm').getBoundingClientRect();
+    const input = document.getElementById('msgInput').getBoundingClientRect();
+    return {
+      kbOpen: document.documentElement.classList.contains('kb-open'),
+      barBottom: bar.bottom,
+      inputGap: bar.bottom - input.bottom,
+    };
+  });
+  assert.equal(kbGap.kbOpen, true, 'kb-open class missing when keyboard opens: ' + JSON.stringify(kbGap));
+  assert.ok(kbGap.barBottom <= KB + 1, 'input bar pushed below keyboard: ' + JSON.stringify(kbGap));
+  assert.ok(kbGap.inputGap >= 19.5, 'input box too close to keyboard: ' + JSON.stringify(kbGap));
+
   // 選單：本身不超出看得到的範圍，捲到底點得到「清除對話」
   const menu = await page.evaluate(() => {
     const m = document.getElementById('gearMenu');
@@ -149,9 +163,11 @@ try {
     assert.ok(box.headTop >= -1, id + ' pushes the header off screen: ' + JSON.stringify(box));
   }
 
-  // 鍵盤收起來之後面板照舊有原本的高度（沒有被改小）
+  // 鍵盤收起來之後面板照舊有原本的高度（沒有被改小），且 kb-open 狀態解除
   await page.evaluate(() => window.__vvSet({ height: 664 }));
   await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--app-h').trim() === '664px');
+  const kbClosed = await page.evaluate(() => document.documentElement.classList.contains('kb-open'));
+  assert.equal(kbClosed, false, 'kb-open should clear when keyboard closes');
   const full = await page.evaluate(() => {
     const p = document.getElementById('settingsPanel');
     p.hidden = false;
@@ -160,6 +176,33 @@ try {
     return v;
   });
   assert.ok(Math.abs(parseFloat(full) - 664 * 0.6) < 0.5, 'settings max-height with the keyboard closed: ' + full);
+
+  // 窄螢幕（含 360px 安卓與 390px 手機）：在線狀態鎖在與齒輪同一列，不換到第二行也不撐高標題列
+  for (const w of [390, 360]) {
+    await page.setViewportSize({ width: w, height: 740 });
+    await page.evaluate((vw) => window.__vvSet({ width: vw, height: 740 }), w);
+    for (const label of ['在線上', '不在線', '醞釀好久終於開口中']) {
+      const row = await page.evaluate((text) => {
+        const peer = document.getElementById('peerText');
+        peer.textContent = text;
+        const bar = document.querySelector('#chat .c-bar').getBoundingClientRect();
+        const title = document.querySelector('#chat .c-title').getBoundingClientRect();
+        const gear = document.getElementById('btnSettings').getBoundingClientRect();
+        return {
+          barH: bar.height,
+          titleMid: title.top + title.height / 2,
+          gearMid: gear.top + gear.height / 2,
+          titleBottom: title.bottom,
+          barBottom: bar.bottom,
+          titleRight: title.right,
+          gearLeft: gear.left,
+        };
+      }, label);
+      assert.ok(Math.abs(row.barH - 54) <= 1, `header grew at ${w}px (${label}): ${JSON.stringify(row)}`);
+      assert.ok(Math.abs(row.titleMid - row.gearMid) <= 2, `status wrapped off gear row at ${w}px (${label}): ${JSON.stringify(row)}`);
+      assert.ok(row.titleBottom <= row.barBottom + 1, `status overflowed header at ${w}px (${label}): ${JSON.stringify(row)}`);
+    }
+  }
 
   assert.equal(errors.length, 0, errors.join('\n'));
   console.log('PASS: with the keyboard open the menu scrolls to clear-chat and settings / sticker / album panels keep the input bar on screen; clear-chat and note delete ignore a double tap.');

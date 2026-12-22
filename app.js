@@ -32,7 +32,7 @@ const CFG = window.CONFIG;
      ‧ sw.js 的 VERSION（"sc-" + 版號）
    儀表板上方會把三者印出來比對 —— 只要對不起來，就代表這台裝置
    還跑著舊的那一份，不是程式有問題。 */
-const APP_VERSION = "v62.43";
+const APP_VERSION = "v62.44";
 /* 網址一進來就被收進 __sq。模擬器參數要在那之前抄下來，而且只在本機生效。 */
 const LOCAL_PREVIEW = (() => {
   try {
@@ -11119,6 +11119,8 @@ function initViewport() {
   const vv = window.visualViewport;
   const root = document.documentElement;
   let viewportDirty = false;
+  let lastViewportW = 0;
+  let maxViewportH = 0;
 
   const isFileTap = (target) => !!(target && target.closest &&
     target.closest('input[type="file"], .c-plus-hit, .c-stk-add'));
@@ -11131,8 +11133,16 @@ function initViewport() {
     const layoutW = document.documentElement.clientWidth || window.innerWidth;
     const l = Math.max(0, left);
     const w = Math.max(0, width);
+    const h = Math.max(0, height);
     const right = Math.max(0, layoutW - l - w);
-    root.style.setProperty("--app-h", Math.max(0, height) + "px");
+    if (!lastViewportW || Math.abs(w - lastViewportW) > 20) {
+      lastViewportW = w;
+      maxViewportH = Math.max(h, window.innerHeight || 0);
+    } else {
+      maxViewportH = Math.max(maxViewportH, h, window.innerHeight || 0);
+    }
+    root.classList.toggle("kb-open", (maxViewportH - h) > 120);
+    root.style.setProperty("--app-h", h + "px");
     root.style.setProperty("--app-top", Math.max(0, top) + "px");
     root.style.setProperty("--app-left", l + "px");
     root.style.setProperty("--app-right", right + "px");
