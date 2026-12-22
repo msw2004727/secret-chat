@@ -203,7 +203,7 @@ window.CONFIG = {
    *
    * 參考：iPhone 1080p30 大約每秒 1.2～1.7 MB，4K 再乘 3～4 倍。
    *      30 秒 1080p ≈ 40 MB，剛好卡在上限附近。 */
-  videoMaxSeconds: 30,
+  videoMaxSeconds: 900,
   videoMaxUploadMB: 50,
 
   // 封面（抽出來的那一幀）。跟照片縮圖一樣會永久跟著訊息，所以要小。

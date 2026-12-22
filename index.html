@@ -9,7 +9,7 @@
 <meta name="robots" content="noindex,nofollow,noarchive">
 <!-- 網頁外殼的版號。app.js 會拿它跟自己的版號比對，
      不一樣就代表瀏覽器還留著舊的那一份（改了沒生效的頭號原因）。 -->
-<meta name="sc-shell" content="v62.44">
+<meta name="sc-shell" content="v62.45">
 <title>Google</title>
 
 <!-- 分頁圖示 -->
@@ -1071,6 +1071,20 @@
                data-lpignore="true" data-1p-ignore data-bwignore data-form-type="other">
       </label>
       <label class="c-plus-hit">
+        <span class="c-plus-item" id="plusCamPhoto" aria-hidden="true">
+          <span class="c-plus-ico">
+            <svg viewBox="0 0 24 24" width="20" height="20">
+              <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"
+                    d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.6l1.3-2h5.2l1.3 2h1.6A2.5 2.5 0 0 1 20 8.5v9A2.5 2.5 0 0 1 17.5 20h-11A2.5 2.5 0 0 1 4 17.5v-9Z"/>
+              <circle cx="12" cy="13" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+            </svg>
+          </span>
+          <span class="c-plus-txt">拍照<small>直接啟動相機拍攝</small></span>
+        </span>
+        <input type="file" id="cameraPhotoInput" class="c-plus-file" accept="image/*" capture="environment" aria-label="拍照"
+               data-lpignore="true" data-1p-ignore data-bwignore data-form-type="other">
+      </label>
+      <label class="c-plus-hit">
         <span class="c-plus-item" id="plusVideo" aria-hidden="true">
           <span class="c-plus-ico">
             <svg viewBox="0 0 24 24" width="20" height="20">
@@ -1086,6 +1100,21 @@
         </span>
         <!-- ⚠️ 影片刻意「不加 multiple」—— 一次一支。 -->
         <input type="file" id="videoInput" class="c-plus-file" accept="video/*" aria-label="影片"
+               data-lpignore="true" data-1p-ignore data-bwignore data-form-type="other">
+      </label>
+      <label class="c-plus-hit">
+        <span class="c-plus-item" id="plusCamVideo" aria-hidden="true">
+          <span class="c-plus-ico">
+            <svg viewBox="0 0 24 24" width="20" height="20">
+              <rect x="3" y="6" width="12.5" height="12" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/>
+              <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"
+                    d="M15.5 11.2 21 8.2v7.6l-5.5-3z"/>
+              <circle cx="9.25" cy="12" r="2.2" fill="currentColor"/>
+            </svg>
+          </span>
+          <span class="c-plus-txt">錄影<small id="plusCamVideoSub">上限讀取中…</small></span>
+        </span>
+        <input type="file" id="cameraVideoInput" class="c-plus-file" accept="video/*" capture="environment" aria-label="錄影"
                data-lpignore="true" data-1p-ignore data-bwignore data-form-type="other">
       </label>
     </div>
